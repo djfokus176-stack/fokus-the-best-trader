@@ -113,3 +113,30 @@ def test_date_prices_and_user_interface_are_broker_free():
     assert "FOKUS_DEMO_BROKER_MODE" not in ui
     assert "client.session.post" not in ui+engine
     assert "queue_paper(" not in ui+engine
+
+
+def test_full_auto_export_has_no_preview_cap_and_uses_warsaw_close_date():
+    from datetime import date
+    from trader.auto_sim_journal import auto_history_range, auto_history_bounds
+    rows = [row(f"id-{i}", "CLOSED_TP", opened_utc="2026-11-23T00:00:00Z",
+                closed_utc="2026-11-23T00:20:00Z", entry_mid=7390,
+                exit_mid=7400, pnl_pts=9) for i in range(130)]
+    # Sunday UTC, Monday local in Poland.
+    rows.append(row("boundary", "CLOSED_TIMEOUT",
+                    opened_utc="2026-11-22T22:40:00Z",
+                    closed_utc="2026-11-22T23:10:00Z",
+                    entry_mid=7390, exit_mid=7391, pnl_pts=0))
+    rows.append(row("prior", "CLOSED_SL", opened_utc="2026-11-22T20:00:00Z",
+                    closed_utc="2026-11-22T20:20:00Z",
+                    entry_mid=7390, exit_mid=7380, pnl_pts=-11))
+    payload = packet(rows)
+    assert len(auto_sim_journal(payload)["rows"]) == 20
+    start, end = auto_history_bounds("week", date(2026, 11, 28))
+    assert (start, end) == (date(2026, 11, 23), date(2026, 11, 28))
+    history = auto_history_range(payload, start=start, end=end)
+    assert len(history["rows"]) == 131
+    assert history["all_closed"] == 132
+    assert history["net_pts"] == 1170
+    assert len(auto_history_range(payload)["rows"]) == 132
+    assert auto_history_bounds("previous_week", date(2026, 11, 28)) == (
+        date(2026, 11, 16), date(2026, 11, 22))

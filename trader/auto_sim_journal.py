@@ -7,7 +7,7 @@ original setup_reason proves AUTO origin appear in this owner's main view.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from math import isfinite
 from zoneinfo import ZoneInfo
 
@@ -130,5 +130,51 @@ def auto_sim_journal(payload, *, limit=20):
     result["opened"]=len(active)+len(completed)
     result["latest_closed"]=completed[0][1] if completed else None
     result["net_pts"]=round(result["net_pts"],2)
-    result["rows"]=[x[1] for x in completed[:max(1,min(100,int(limit)))]]
+    result["rows"]=[x[1] for x in (completed if limit is None else
+                    completed[:max(1,min(100,int(limit)))])]
     return result
+
+
+def auto_history_range(payload, *, start=None, end=None):
+    """All verified CLOSED AUTO rows in inclusive Warsaw close-date range.
+
+    None bounds mean all retained history; no display limit. Return the
+    existing journal diagnostics alongside the range, without any writes.
+    """
+    for bound in (start, end):
+        if bound is not None and (not isinstance(bound, date) or
+                                  isinstance(bound, datetime)):
+            raise ValueError("Expected a calendar date")
+    if start is not None and end is not None and start > end:
+        raise ValueError("Start must not follow end")
+    journal = auto_sim_journal(payload, limit=None)
+    rows = []
+    for row in journal["rows"]:
+        day = datetime.strptime(row["Zamknięcie (Polska)"],
+                                "%d.%m.%Y %H:%M").date()
+        if (start is None or day >= start) and (end is None or day <= end):
+            rows.append(row)
+    return {"known": journal["known"], "rows": rows,
+            "all_closed": journal["closed"], "incomplete": journal["incomplete"],
+            "net_pts": round(sum(row["Wynik (pkt)"] for row in rows), 2)}
+
+
+def auto_history_bounds(period, today):
+    """Calendar presets in Warsaw time, inclusive, no future dates."""
+    monday = today - timedelta(days=today.weekday())
+    if period == "week":
+        return monday, today
+    if period == "previous_week":
+        return monday - timedelta(days=7), monday - timedelta(days=1)
+    if period == "today":
+        return today, today
+    if period == "yesterday":
+        day = today - timedelta(days=1)
+        return day, day
+    if period == "month":
+        return today.replace(day=1), today
+    if period == "last30":
+        return today - timedelta(days=29), today
+    if period == "all":
+        return None, None
+    raise ValueError("Unknown history period")

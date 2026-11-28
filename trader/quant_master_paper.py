@@ -157,8 +157,8 @@ def paper_ev_metrics(trades):
         peak = max(peak, running)
         worst_dd = max(worst_dd, peak - running)
     cost_stress = None
-    if all(r["cost_proxy"] is not None for r in trades):
-        cost_stress = [r["cost_proxy"] for r in trades]
+    if all(r["cost_proxy"] is not None for r in ordered):
+        cost_stress = [r["cost_proxy"] for r in ordered]
     cvar10 = None
     if n >= 10:
         tail = sorted(pnls)[:max(1, ceil(n * .1))]
