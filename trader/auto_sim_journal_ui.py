@@ -10,7 +10,8 @@ from datetime import datetime, timezone
 import pandas as pd
 import streamlit as st
 
-from .auto_sim_journal import auto_sim_journal, _utc
+from .auto_sim_journal import (auto_sim_journal, _utc, WARSAW,
+                               auto_history_range, auto_history_bounds)
 
 
 def render_auto_sim_journal(payload):
@@ -76,6 +77,7 @@ def render_auto_sim_journal(payload):
             f'wynik **{latest["Wynik (pkt)"]:+.2f} pkt**.'
         )
     st.markdown("##### 📒 ARCHIWUM — CO BOT OTWORZYŁ I KIEDY ZAMKNĄŁ")
+    st.caption("Podgląd: ostatnie 20 zamknięć. Pełny eksport według dat poniżej.")
     displayed=([active] if active else []) + ([pending] if pending else []) + data["rows"]
     if displayed:
         fields=("Kierunek","Strategia","Status","Otwarcie (Polska)",
@@ -86,6 +88,45 @@ def render_auto_sim_journal(payload):
     else:
         st.caption("Brak potwierdzonych automatycznych wejść. "
                    "Nie dodaję do archiwum samych prognoz LONG/SHORT.")
+    with st.expander("📥 HISTORY MASTER — pełna historia AUTO i eksport CSV",
+                     expanded=True):
+        today = datetime.now(WARSAW).date()
+        labels = {"week": "Aktualny tydzień", "previous_week": "Poprzedni tydzień",
+                  "today": "Dzisiaj", "yesterday": "Wczoraj",
+                  "month": "Aktualny miesiąc", "last30": "Ostatnie 30 dni",
+                  "all": "Cała zachowana historia", "custom": "Dowolny zakres"}
+        period = st.selectbox("Zakres zamknięć (Polska)", list(labels),
+                              format_func=labels.get, key="fokus_auto_history_period_v2")
+        if period == "custom":
+            bounds = st.date_input("Od — do", value=auto_history_bounds("week", today),
+                                   max_value=today, key="fokus_auto_history_dates_v2")
+        else:
+            bounds = auto_history_bounds(period, today)
+        if isinstance(bounds, (tuple, list)) and len(bounds) == 2:
+            start, end = bounds
+            if (start is not None and end is not None and start > end):
+                st.warning("Data początkowa nie może być późniejsza od końcowej.")
+            else:
+                history = auto_history_range(payload, start=start, end=end)
+                st.caption(f'Zamknięcia w zakresie: {len(history["rows"])} / '
+                           f'{history["all_closed"]} w zachowanym dzienniku AUTO. '
+                           f'Netto: {history["net_pts"]:+.2f} pkt. '
+                           "Brak limitu 20/100. Nie obejmuje OPEN/PENDING ani RAW. "
+                           "Zakres oznacza zachowane dane, nie gwarancję pełnego pokrycia rynku.")
+                if history["incomplete"]:
+                    st.warning("Część wpisów dziennika jest niekompletna lub zduplikowana.")
+                if history["rows"]:
+                    export = pd.DataFrame(history["rows"])
+                    st.dataframe(export, hide_index=True, width="stretch")
+                    suffix = "ALL" if start is None else f"{start.isoformat()}_{end.isoformat()}"
+                    st.download_button("Pobierz pełny CSV AUTO — wybrany zakres",
+                                       data=export.to_csv(index=False).encode("utf-8-sig"),
+                                       file_name=f"FOKUS_AUTO_{suffix}.csv",
+                                       mime="text/csv", key="fokus_auto_history_csv_v2")
+                else:
+                    st.info("Brak zachowanych zamknięć AUTO w tym zakresie.")
+        else:
+            st.info("Wybierz obie daty zakresu.")
     if data["invalidated"] or data["incomplete"]:
         st.caption("Nierozliczane jako wynik: "
                    f'{data["invalidated"]} unieważnionych setupów; '

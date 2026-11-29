@@ -132,3 +132,13 @@ def test_differing_exit_policies_are_not_mixed():
     assert keys=={("EMA TREND","fixed","LONG"),
                   ("EMA TREND","adaptive","SHORT")}
     assert math.isclose(report["overall"]["mean_net_pts"],-2)
+
+
+def test_cost_stress_and_metrics_order_invariance_with_different_costs():
+    rows, _ = verified_auto_closed([trade(0, 4, spread=.6, slip=.2),
+                                    trade(1, -8, spread=2, slip=.5)])
+    one = paper_ev_metrics(rows)
+    two = paper_ev_metrics(list(reversed(rows)))
+    assert one == two
+    assert one["stress_1_5_net_pts"] == -3.0
+    assert one["stress_2_net_pts"] == -4.0
