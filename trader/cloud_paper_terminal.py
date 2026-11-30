@@ -40,6 +40,7 @@ from .manual_paper_status_ui import manual_status_panel
 from .cloud_chart_visual import candle_price_window, candle_plot_style
 from .periodic_archive_ui import render_periodic_archive_ui
 from .auto_sim_journal_ui import render_auto_sim_journal
+from .quant_battle_ui import render_quant_battle
 
 
 def _parse_utc(value):
@@ -474,6 +475,10 @@ def render_cloud_terminal(secret_fn,default_tf="MINUTE"):
         # chart or other controls; never expose checkpoint contents/errors.
         st.error("Dziennik AUTO chwilowo niedostępny: "+type(exc).__name__+
                  ". Dane pozostają w archiwum; wykres działa niezależnie.")
+    try:
+        render_quant_battle(payload)
+    except Exception as exc:
+        st.warning("QUANT BATTLE niedostępny: "+type(exc).__name__)
     with st.expander("🧪 Eksperymenty, ręczny test i diagnostyka (opcjonalnie)", expanded=False):
         # Show status of the independent PAPER TEST near the very TOP of TERMINAL.
         # A browser user no longer has to scroll past charts and brokerage DEMO
