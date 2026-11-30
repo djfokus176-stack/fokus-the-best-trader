@@ -12,7 +12,7 @@ import pandas as pd
 import streamlit as st
 
 from .periodic_archive_audit import (
-    LANES, WARSAW, period_comparison, archive_day_trades,
+    LANES, WARSAW, period_comparison, archive_day_trades, archive_week_trades,
     _utc, _metrics, _start, _next, _at_midnight,
 )
 from .strategy_ranking_ui import render_strategy_ranking
@@ -111,6 +111,22 @@ def render_periodic_archive_ui(payload, *, widget_scope="terminal"):
     chosen=st.selectbox("Szczegółowa analiza metody",
                         options=list(LANES),
                         key="fokus_audit_lane_v1_"+widget_scope)
+    # Explicit export of the complete selected week, independent of previews.
+    week_start, week_end, week_rows = archive_week_trades(
+        archive, selected, lane=chosen, today=today)
+    st.markdown("**📥 Pełny CSV tygodniowy — wszystkie zapisane zamknięcia**")
+    st.caption(f"{chosen} | {week_start.isoformat()} — {week_end.isoformat()} | "
+               f"{len(week_rows)} zamknięć. Bez limitu podglądu; "
+               "tylko zachowane dane, nie gwarancja pełnego pokrycia rynku.")
+    if week_rows:
+        st.download_button(
+            "Pobierz pełny CSV wybranego tygodnia",
+            data=pd.DataFrame(week_rows).to_csv(index=False).encode("utf-8-sig"),
+            file_name=f"FOKUS_TYDZIEN_{chosen.replace(' ', '_')}_{week_start}_{week_end}.csv",
+            mime="text/csv", key="fokus_full_week_csv_v3_"+widget_scope)
+    else:
+        st.info("Brak zachowanych zamknięć w wybranym tygodniu i systemie. "
+                "Wybierz datę z poprzedniego tygodnia, aby go pobrać.")
     scale=st.selectbox("Szczegółowy okres",
                        options=list(POLISH),format_func=lambda x: POLISH[x],
                        key="fokus_audit_period_v1_"+widget_scope)

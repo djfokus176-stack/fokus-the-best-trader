@@ -77,7 +77,7 @@ def render_auto_sim_journal(payload):
             f'wynik **{latest["Wynik (pkt)"]:+.2f} pkt**.'
         )
     st.markdown("##### 📒 ARCHIWUM — CO BOT OTWORZYŁ I KIEDY ZAMKNĄŁ")
-    st.caption("Podgląd: ostatnie 20 zamknięć. Pełny eksport według dat poniżej.")
+    st.caption("UWAGA: eksport ikonką tabeli obejmuje tylko ostatnie 20 zamknięć. Pełny CSV pobierz przyciskiem HISTORY MASTER poniżej.")
     displayed=([active] if active else []) + ([pending] if pending else []) + data["rows"]
     if displayed:
         fields=("Kierunek","Strategia","Status","Otwarcie (Polska)",
@@ -117,7 +117,9 @@ def render_auto_sim_journal(payload):
                     st.warning("Część wpisów dziennika jest niekompletna lub zduplikowana.")
                 if history["rows"]:
                     export = pd.DataFrame(history["rows"])
-                    st.dataframe(export, hide_index=True, width="stretch")
+                    if st.checkbox("Pokaż pełną tabelę (opcjonalnie)",
+                                   value=False, key="fokus_auto_full_table_v3"):
+                        st.dataframe(export, hide_index=True, width="stretch")
                     suffix = "ALL" if start is None else f"{start.isoformat()}_{end.isoformat()}"
                     st.download_button("Pobierz pełny CSV AUTO — wybrany zakres",
                                        data=export.to_csv(index=False).encode("utf-8-sig"),

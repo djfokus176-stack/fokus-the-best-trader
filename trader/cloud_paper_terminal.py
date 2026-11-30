@@ -467,7 +467,13 @@ def render_cloud_terminal(secret_fn,default_tf="MINUTE"):
              if audit["age_minutes"] is not None else "BRAK")
     # Main owner view: actual durable AUTO simulated OPEN/CLOSE, before
     # the separate optional research test lanes and technical diagnostics.
-    render_auto_sim_journal(payload)
+    try:
+        render_auto_sim_journal(payload)
+    except Exception as exc:
+        # Only the read-only history view failed. Do not stop the price
+        # chart or other controls; never expose checkpoint contents/errors.
+        st.error("Dziennik AUTO chwilowo niedostępny: "+type(exc).__name__+
+                 ". Dane pozostają w archiwum; wykres działa niezależnie.")
     with st.expander("🧪 Eksperymenty, ręczny test i diagnostyka (opcjonalnie)", expanded=False):
         # Show status of the independent PAPER TEST near the very TOP of TERMINAL.
         # A browser user no longer has to scroll past charts and brokerage DEMO
@@ -622,7 +628,11 @@ def render_cloud_terminal(secret_fn,default_tf="MINUTE"):
     # Audit is also in the top viewport, after live chart/journal placeholders.
     # The worker has already computed and stored it in Supabase; the browser
     # never creates artificial entries or alters a trading decision.
-    render_periodic_archive_ui(payload)
+    try:
+        render_periodic_archive_ui(payload)
+    except Exception as exc:
+        st.error("Audyt archiwum chwilowo niedostępny: "+type(exc).__name__+
+                 ". Nie zmieniono zapisanych transakcji.")
     pump=payload.get("meta",{}).get("quote_pump")
     if isinstance(pump,dict) and pump.get("mode") in (
             "BACKGROUND_SAME_CAPITAL_LOGIN","CAPITAL_WS_STREAMING"):
