@@ -16,6 +16,7 @@ import time
 from .market import CapitalReadOnly,FeedError,PERIOD
 from .mtf import fetch_all_timeframes,filter_mtf_decision,TIMEFRAMES
 from .news_radar import fetch_bls_schedule,macro_blackout,fetch_headlines
+from .macro_post_release import post_release_gate
 from .runtime import current_feed_status
 from .storage import connect,archive_candles
 from .strategies_pro import ALL_STRATEGIES,decide_any
@@ -215,6 +216,10 @@ def scan_once(client,epic,tf,strategy,max_spread,db, *,
                 blackout,_=macro_blackout(calendar)
                 if blackout:
                     reasons.append("MACRO_BLACKOUT")
+                else:
+                    post_gate=post_release_gate(calendar,main.frame,auto_votes,spread=main.spread)
+                    if post_gate:
+                        reasons.append(post_gate)
         except (OSError,ValueError,TimeoutError,FeedError,TypeError) as exc:
             reasons.append("MACRO_CALENDAR_UNAVAILABLE")
             code=getattr(getattr(exc,"response",None),"status_code",None)

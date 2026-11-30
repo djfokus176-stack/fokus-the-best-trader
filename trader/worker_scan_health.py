@@ -52,6 +52,8 @@ def classify_scan_status(message: str) -> tuple[str, str, bool]:
         return "PAUSED_RISK", "PAPER_DAILY_DRAWDOWN_LIMIT", False
     if "MACRO_BLACKOUT" in gates:
         return "PAUSED_MACRO", "MACRO_BLACKOUT", False
+    if "MACRO_POST_CONFIRMATION_WAIT" in gates:
+        return "PAUSED_MACRO", "MACRO_POST_CONFIRMATION_WAIT", False
     if gates == {"OK"}:
         return "OK", "OK", False
     # Other explicit protective gates are not silently treated as healthy.

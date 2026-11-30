@@ -16,7 +16,7 @@ EXPIRES = datetime.fromisoformat(_snapshot["valid_until_utc"])
 def test_official_manual_has_real_utc_schedule_and_blackout():
     cal=load_verified_manual_bls(now=VERIFIED+timedelta(hours=1))
     assert cal.source=="BLS_VERIFIED_MANUAL_NOT_LIVE"
-    assert len(cal)==21 and cal.expires_utc==EXPIRES.isoformat()
+    assert len(cal)==23 and cal.expires_utc==EXPIRES.isoformat()
     by_title={x["wydarzenie"]:x["data_utc"] for x in cal}
     assert by_title["Consumer Price Index for October 2026"]==datetime(
         2026,11,10,13,30,tzinfo=timezone.utc)
