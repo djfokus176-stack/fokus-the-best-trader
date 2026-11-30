@@ -265,3 +265,28 @@ def test_selecting_previous_day_within_current_month_does_not_include_future_tra
     assert comparison["current_partial"] is True
     assert comparison["current"]["net_pts"]==2
     assert comparison["matching"]=="SAME_ELAPSED_UTC_DURATION"
+
+
+def test_full_week_export_has_no_preview_cap_and_keeps_lanes_separate():
+    from trader.periodic_archive_audit import archive_week_trades
+    current = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
+    first = datetime(2026, 11, 22, 23, 1, tzinfo=timezone.utc)
+    many = [trade(key=f"week-{i}",
+                  setup=(first+timedelta(minutes=i)-timedelta(minutes=3)).isoformat(),
+                  opened=(first+timedelta(minutes=i)-timedelta(minutes=1)).isoformat(),
+                  closed=(first+timedelta(minutes=i)).isoformat(), pnl=1)
+            for i in range(130)]
+    raw = closed_from(many[0], pnl=-9)
+    archive = advance_periodic_archive({}, payload(*many, raw=[raw]), now=current)
+    start, end, rows = archive_week_trades(
+        archive, date(2026, 11, 27), lane="PAPER v3", today=date(2026, 11, 30))
+    assert (start, end) == (date(2026, 11, 23), date(2026, 11, 29))
+    assert len(rows) == 130
+    assert sum(r["Netto pkt"] for r in rows) == 130
+    assert all(r["Data zamknięcia (Polska)"] == "2026-11-23" for r in rows)
+    _, _, raw_rows = archive_week_trades(
+        archive, date(2026, 11, 27), lane="RAW M1 TEST", today=date(2026, 11, 30))
+    assert len(raw_rows) == 1 and raw_rows[0]["Netto pkt"] == -9
+    start, end, rows = archive_week_trades(
+        archive, date(2026, 11, 30), lane="PAPER v3", today=date(2026, 11, 30))
+    assert start == end == date(2026, 11, 30) and rows == []

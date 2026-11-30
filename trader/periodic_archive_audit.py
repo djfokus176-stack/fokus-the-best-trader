@@ -425,6 +425,29 @@ def archive_day_trades(archive,day,*,lane=None):
     return sorted(entries,key=lambda e:(e["CLOSE (Polska)"],e["ID"]))
 
 
+def archive_week_trades(archive, reference, *, lane, today):
+    """Export all retained CLOSED rows of the selected Warsaw calendar week.
+
+    Never use a preview limit or combine independent lanes. For the current
+    week stop at today; for past weeks include all seven calendar days.
+    """
+    if lane not in LANES:
+        raise ValueError("Unknown archive lane")
+    if any(not isinstance(d, date) or isinstance(d, datetime)
+           for d in (reference, today)):
+        raise ValueError("Expected Python dates")
+    if reference > today:
+        raise ValueError("Future week")
+    start = reference - timedelta(days=reference.weekday())
+    end = min(start + timedelta(days=6), today)
+    rows = []
+    for offset in range((end-start).days+1):
+        day = start + timedelta(days=offset)
+        for row in archive_day_trades(archive, day, lane=lane):
+            rows.append({"Data zamknięcia (Polska)": day.isoformat(), **row})
+    return start, end, rows
+
+
 def attach_periodic_audit(previous,payload,*,now=None,max_checkpoint_bytes=2_500_000):
     """Best-effort audit sidecar, NEVER exhaust whole worker checkpoint.
 
