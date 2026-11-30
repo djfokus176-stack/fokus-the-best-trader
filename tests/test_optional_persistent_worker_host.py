@@ -69,8 +69,14 @@ def test_worker_docker_build_contains_verified_bls_backup():
     ignored=(root/".dockerignore").read_text(encoding="utf-8")
     assert "COPY data/macro_calendar_manual.json ./data/macro_calendar_manual.json" in docker
     assert "!data/macro_calendar_manual.json" in ignored.splitlines()
-    backup=load_verified_manual_bls(
-        now=datetime(2026,11,25,14,0,tzinfo=timezone.utc))
+    import json
+    from datetime import timedelta
+    doc=json.loads((root/"data/macro_calendar_manual.json").read_text(encoding="utf-8"))
+    verified=datetime.fromisoformat(doc["verified_at_utc"])
+    expires=datetime.fromisoformat(doc["valid_until_utc"])
+    backup=load_verified_manual_bls(now=verified+timedelta(seconds=1))
+    with pytest.raises(ValueError,match="BLS_MANUAL_VERIFICATION_EXPIRED"):
+        load_verified_manual_bls(now=expires)
     assert backup.source=="BLS_VERIFIED_MANUAL_NOT_LIVE"
     assert len(backup)>=12
 
