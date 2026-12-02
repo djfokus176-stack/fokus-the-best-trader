@@ -99,6 +99,8 @@ def verified_auto_closed(payload_rows, *, epic="US500", source=SOURCE):
             "opened": opened, "closed": closed,
             "session_et": closed.astimezone(NEW_YORK).date().isoformat(),
             "cost_proxy": model_cost, "status": record["status"],
+            "mae_lb_pts": _number(record.get("mae_lb_pts")),
+            "mfe_lb_pts": _number(record.get("mfe_lb_pts")),
         })
     out.sort(key=lambda r: (r["closed"], r["id"]))
     diagnostics["closed"] = len(out)
@@ -211,7 +213,9 @@ def quant_master_report(positions):
         "per_side": per_side,
         "per_strategy": per_strategy,
         "last_sessions": recent,
-        "mae_mfe": "MISSING_IN_LEDGER — do not reconstruct from future candles",
+        "mae_mfe": "FORWARD_MID_LOWER_BOUNDS — terminal SL/TP extremes excluded; old rows unavailable",
+        "mae_mfe_coverage": {"measured":sum(t["mae_lb_pts"] is not None and t["mfe_lb_pts"] is not None for t in trades),
+                             "missing":sum(t["mae_lb_pts"] is None or t["mfe_lb_pts"] is None for t in trades)},
         "calibrated_p_long_short": "NOT_AVAILABLE — observed winrate != calibrated forecast",
         "automatic_strategy_changes": False,
     }

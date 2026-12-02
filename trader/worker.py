@@ -45,6 +45,7 @@ from .paper_method_labels import decision_attribution, method_attribution
 from .fokus_3f_forward import advance_3f_forward, forward_3f_scorecard
 from .worker_scan_health import advance_scan_quality
 from .quant_battle import advance_battle
+from .quant_engine_lab import advance_engine
 
 
 def source_fingerprint():
@@ -320,6 +321,7 @@ def remote_scan_once(remote,client,epic,tf,strategy,max_spread, *,
     momentum_test_state=payload.get("momentum_paper_test") or {}
     raw_test_state=payload.get("raw_m1_forward_paper") or {}
     battle_state=payload.get("quant_battle") or {}
+    engine_state=payload.get("quant_engine_lab") or {}
     manual_test_state=payload.get("manual_paper_test") or {}
     periodic_archive_before=payload.get("periodic_audit_archive") or {}
     wave_state=payload.get("wave_shadow") or {}
@@ -332,7 +334,7 @@ def remote_scan_once(remote,client,epic,tf,strategy,max_spread, *,
     ae_status=(str(ae_state.get("status","NO_NEW_M15")) if ae_state
                else "NOT_YET_PRIMED")
     backfill_state=payload.get("candle_backfill") or {}
-    backfill_enabled=(os.getenv("FOKUS_CANDLE_BACKFILL_ENABLED","false")
+    backfill_enabled=(os.getenv("FOKUS_CANDLE_BACKFILL_ENABLED","true")
                       .strip().lower() in ("true","1","yes","on"))
 
     wave_enabled=os.getenv("FOKUS_WAVE_SHADOW_ENABLED","true").strip().lower() in ("true","1","yes","on")
@@ -380,7 +382,7 @@ def remote_scan_once(remote,client,epic,tf,strategy,max_spread, *,
                          "events":[],"errors":{"worker":type(exc).__name__},
                          "sources":{}}
     def review_snapshot(snapshot,decision,votes,views,blockers):
-        nonlocal auto_state,candidates,forecast_state,vote_audit,shadow_state,mtf_veto_state,momentum_test_state,raw_test_state,manual_test_state,battle_state
+        nonlocal auto_state,candidates,forecast_state,vote_audit,shadow_state,mtf_veto_state,momentum_test_state,raw_test_state,manual_test_state,battle_state,engine_state
         # Only a read-only audit. These results were ALREADY computed by
         # evaluate_auto / filter_mtf_decision. Never alter trade decisions.
         vote_audit={
@@ -486,6 +488,13 @@ def remote_scan_once(remote,client,epic,tf,strategy,max_spread, *,
                 except (ValueError,TypeError,KeyError,OverflowError,IndexError,
                         RuntimeError,ArithmeticError) as exc:
                     battle_state={**battle_state,"status":"ERROR_"+type(exc).__name__}
+            if tf=="MINUTE":
+                try:
+                    engine_enabled=os.getenv("FOKUS_QUANT_ENGINE_ENABLED","true").strip().lower() in ("true","1","yes","on")
+                    engine_state=advance_engine(engine_state,snapshot.frame,votes,views,blockers,
+                        spread=snapshot.spread,source=snapshot.source,epic=epic,enabled=engine_enabled)
+                except (ValueError,TypeError,KeyError,OverflowError,IndexError,RuntimeError,ArithmeticError,AttributeError) as exc:
+                    engine_state={**engine_state,"status":"ERROR_"+type(exc).__name__}
             # Independent FORWARD counterfactual: what happened to REAL raw
             # setups that MTF passed vs vetoed? Never alters PAPER decisions.
             # A broken research record must not block the actual scanner.
@@ -583,8 +592,8 @@ def remote_scan_once(remote,client,epic,tf,strategy,max_spread, *,
                          wave_audit=archive_wave_m15)
         # Optional research archive repair. Run after the normal PAPER scan,
         # never before votes, gates or position transitions. One bounded
-        # broker query per hour; disabled unless explicitly opted in.
-        if backfill_enabled:
+        # broker query per hour; explicit false still disables repair.
+        if backfill_enabled and callable(getattr(remote,"fetch_candle_times",None)):
             if not clock_confirmed_open:
                 backfill_state={**backfill_state,
                                 "status":"CLOCK_UNVERIFIED"}
@@ -636,6 +645,7 @@ def remote_scan_once(remote,client,epic,tf,strategy,max_spread, *,
                 momentum_test_state)
             if tf=="MINUTE":
                 payload["quant_battle"]=battle_state
+                payload["quant_engine_lab"]=engine_state
                 payload["raw_m1_forward_paper"]=raw_test_state
                 payload["raw_m1_forward_paper_report"]=raw_paper_report(
                     raw_test_state)

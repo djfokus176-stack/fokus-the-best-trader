@@ -94,6 +94,8 @@ def auto_sim_journal(payload, *, limit=20):
             "SL (pkt)":_price(p.get("stop_mid")),
             "TP (pkt)":_price(p.get("target_mid")),
             "Wynik (pkt)":None,
+            "MAE min (pkt)":_price(p.get("mae_lb_pts")),
+            "MFE min (pkt)":_price(p.get("mfe_lb_pts")),
         }
         if status=="PENDING":
             item["Status"]="OCZEKUJE NA POTWIERDZENIE"

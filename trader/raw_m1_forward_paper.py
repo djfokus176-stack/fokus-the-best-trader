@@ -262,7 +262,7 @@ def _candidate(frame, votes, spread):
 
 
 def advance_raw_paper(state, frame, votes, blockers=(), *, spread,
-                      source=SOURCE, epic="US500", enabled=True):
+                      source=SOURCE, epic="US500", enabled=True, candidate_factory=None):
     """Advance exactly one new closed M1. No historical replay or broker POST."""
     previous=(state if isinstance(state,dict) and
               state.get("schema")==SCHEMA else blank())
@@ -342,7 +342,7 @@ def advance_raw_paper(state, frame, votes, blockers=(), *, spread,
         _reason(data,"RAW_DZIENNY_STOP_20_PKT")
         return data
 
-    candidate,reason=_candidate(frame,votes,cost_spread)
+    candidate,reason=(candidate_factory or _candidate)(frame,votes,cost_spread)
     if candidate is None:
         _reason(data,reason)
         return data
@@ -373,7 +373,7 @@ def raw_paper_report(state):
     fields=("status","side","methods","after_mtf","setup_utc",
             "opened_utc","entry_bar_open_utc","entry_signal","entry_mid",
             "entry_exec","stop","target","closed_utc","exit_mid",
-            "exit_exec","pnl_pts","r","rr_net_est","bars_held")
+            "exit_exec","pnl_pts","r","rr_net_est","bars_held","mae_lb_pts","mfe_lb_pts")
     all_opened=int(data.get("opened",0))
     closed_total=int(data.get("closed_total",len(closed)))
     invalidated_after_open=int(data.get("invalidated_after_open_total",0))

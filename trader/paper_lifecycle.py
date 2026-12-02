@@ -13,6 +13,7 @@ import math
 import sqlite3
 import pandas as pd
 from .market import PERIOD
+from .excursions import excursion_step
 
 ACTIVE = ("PENDING", "OPEN")
 CLOSED = ("CLOSED_SL", "CLOSED_TP", "CLOSED_TIMEOUT", "INVALIDATED")
@@ -54,6 +55,7 @@ def ensure_tables(db):
         ("initial_risk_mid","REAL"),
         ("original_target_mid","REAL"),
         ("target_extended","INTEGER NOT NULL DEFAULT 0"),
+        ("mae_lb_pts","REAL"), ("mfe_lb_pts","REAL"),
     ):
         if column not in existing:
             db.execute(f"ALTER TABLE paper_positions_v3 ADD COLUMN {column} {kind}")
@@ -225,13 +227,14 @@ def progress_paper(db, frame, epic, source, timeframe, max_holding=20):
             risk=abs(open_mid-stop)
             db.execute("""UPDATE paper_positions_v3 SET status='OPEN',opened_utc=?,
                 entry_mid=?,entry_executable=?,entry_assumed_utc=?,
-                entry_detected_utc=?,initial_risk_mid=?,updated_utc=? WHERE trade_id=?""",
+                entry_detected_utc=?,initial_risk_mid=?,mae_lb_pts=0,mfe_lb_pts=0,updated_utc=? WHERE trade_id=?""",
                 (_utc(first_t),open_mid,filled,assumed_open_utc,
                  recognized_utc,risk,recognized_utc,tid))
             pos.update(status="OPEN",opened_utc=_utc(first_t),
                        entry_mid=open_mid,entry_executable=filled,
                        entry_assumed_utc=assumed_open_utc,
-                       entry_detected_utc=recognized_utc,initial_risk_mid=risk)
+                       entry_detected_utc=recognized_utc,initial_risk_mid=risk,
+                       mae_lb_pts=0.,mfe_lb_pts=0.)
             _emit(db,tid,"PAPER_OPEN",_utc(first_t),
                   "Retrospektywny OPEN MID następnej świecy; wykryty dopiero po jej zamknięciu.")
             events.append("PAPER_OPEN")
@@ -265,6 +268,17 @@ def progress_paper(db, frame, epic, source, timeframe, max_holding=20):
                 hit_stop=float(row.High)>=float(pos["stop_mid"])
                 hit_target=float(row.Low)<=float(pos["target_mid"])
             bars_held+=1
+            terminal_mid=None
+            if hit_stop:
+                terminal_mid=(min(float(pos["stop_mid"]),float(row.Open)) if pos["side"]=="LONG"
+                              else max(float(pos["stop_mid"]),float(row.Open)))
+            elif hit_target:
+                terminal_mid=float(pos["target_mid"])
+            mae,mfe=excursion_step(pos["side"],pos["entry_mid"],pos.get("mae_lb_pts"),
+                                   pos.get("mfe_lb_pts"),row,terminal_mid)
+            pos.update(mae_lb_pts=mae,mfe_lb_pts=mfe)
+            db.execute("UPDATE paper_positions_v3 SET mae_lb_pts=?,mfe_lb_pts=? WHERE trade_id=?",
+                       (mae,mfe,tid))
             if hit_stop or hit_target:
                 if hit_stop:
                     state="CLOSED_SL"

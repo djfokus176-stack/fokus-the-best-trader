@@ -248,6 +248,29 @@ def fetch_all_timeframes(client, epic: str, max_spread: float=2.0, count: int=25
                 clean.reason += " RECHECK_CLEAN_TAIL=96_AFTER_CORRUPT_HISTORY"
                 snapshot = clean
         snapshots[tf] = snapshot
+    # Retry a delayed hourly snapshot once, without relaxing MTF alignment.
+    m1,h1=snapshots.get("MINUTE"),snapshots.get("HOUR")
+    def aligned(sn,anchor):
+        if not isinstance(getattr(sn,"frame",None),pd.DataFrame):
+            return False
+        tail=sn.frame.loc[sn.frame.index<=pd.Timestamp(anchor)]
+        return bool(len(tail)>=70 and 0<=(pd.Timestamp(anchor)-tail.index[-1]).total_seconds()<PERIOD["HOUR"])
+    if (m1 is not None and h1 is not None and m1.good and h1.good
+            and m1.confirmed_utc is not None and h1.confirmed_utc is not None
+            and m1.epic==h1.epic==epic and m1.source==h1.source
+            and (pd.Timestamp(m1.confirmed_utc)-pd.Timestamp(h1.confirmed_utc)).total_seconds()>=PERIOD["HOUR"]
+            and not aligned(h1,m1.confirmed_utc)):
+        try:
+            reread=client.candles(epic,"HOUR",count=count,max_spread=max_spread)
+        except (FeedError,ValueError,TypeError):
+            reread=None
+        if (reread is not None and reread.good and reread.epic==epic
+                and reread.source==h1.source and reread.resolution=="HOUR"
+                and reread.confirmed_utc is not None
+                and reread.confirmed_utc>=h1.confirmed_utc
+                and aligned(reread,m1.confirmed_utc)):
+            reread.reason+=" RECHECK_H1_ALIGNMENT=VERIFIED"
+            snapshots["HOUR"]=reread
     # The provider's forming H1 Close bid/ask may disagree with the currently
     # validated M1 quote. Never let that *single* non-signal field veto clean
     # H1 closed OHLC if strict M1 + H1 cross-checks above all pass.

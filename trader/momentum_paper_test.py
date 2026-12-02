@@ -13,6 +13,7 @@ import pandas as pd
 
 from .early_watch import evaluate_early_watch
 from .strategy import indicators
+from .excursions import excursion_step
 
 VERSION = 1
 SOURCE = "Capital.com DEMO REST"
@@ -178,6 +179,7 @@ def _progress_position(position, candle, stamp):
         cur["opened_utc"]=stamp.isoformat()
         cur["status"]="OPEN"
         cur["bars_held"]=0
+        cur["mae_lb_pts"]=cur["mfe_lb_pts"]=0.
     cur["bars_held"]+=1
     if side=="LONG":
         hit_sl=lo<=cur["stop"]
@@ -185,6 +187,9 @@ def _progress_position(position, candle, stamp):
     else:
         hit_sl=hi>=cur["stop"]
         hit_tp=lo<=cur["target"]
+    terminal_mid=(min(cur["stop"],op) if side=="LONG" else max(cur["stop"],op)) if hit_sl else cur["target"] if hit_tp else None
+    cur["mae_lb_pts"],cur["mfe_lb_pts"]=excursion_step(
+        side,cur["entry_mid"],cur.get("mae_lb_pts"),cur.get("mfe_lb_pts"),candle,terminal_mid)
     if hit_sl:
         closed_at=(min(cur["stop"],op) if side=="LONG" else
                    max(cur["stop"],op))
@@ -192,7 +197,7 @@ def _progress_position(position, candle, stamp):
     elif hit_tp:
         closed_at=cur["target"]
         close_status="CLOSED_TP"
-    elif cur["bars_held"] >= MAX_HOLD_BARS:
+    elif cur["bars_held"] >= cur.get("max_hold_bars",MAX_HOLD_BARS):
         closed_at=cl
         close_status="CLOSED_TIMEOUT"
     else:
