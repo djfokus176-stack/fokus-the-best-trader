@@ -72,7 +72,9 @@ def _price_panel(url,key):
             c.metric("Spread",f'{q["spread"]:.2f} pkt')
             st.caption("Świeży odczyt brokera przez worker; odświeżanie co 5 sekund.")
         else:
-            st.warning("Brak aktualnej ceny — "+str(q.get("broker_status","UNKNOWN")))
+            st.warning("Brak aktualnej ceny — "+str(q.get("broker_status","UNKNOWN"))+
+                       " | wiek zapisu: "+str(q.get("age_seconds"))+" s | timestamp brokera: "+str(q.get("broker_update_utc")))
+            st.caption("Ostatni zapis MID (nie bieżąca cena): "+format(q["mid"],".2f"))
     except Exception as exc:
         _report_error("Cena niedostępna",exc)
 
@@ -116,8 +118,12 @@ def _dashboard(url,key,tf,count):
         fig=go.Figure(go.Candlestick(x=frame.index.tz_convert(PL),
             open=frame.Open,high=frame.High,low=frame.Low,close=frame.Close,
             name="Zamknięte OHLC"))
+        step=pd.Timedelta(minutes={"MINUTE":1,"MINUTE_5":5,"MINUTE_15":15,"HOUR":60}[tf])
+        segment=(frame.index.to_series().diff()!=step).cumsum()
         for period,color in ((9,"#f5ba40"),(21,"#45bdf0"),(50,"#ae8bff")):
-            fig.add_scatter(x=frame.index.tz_convert(PL),y=frame.Close.ewm(span=period,adjust=False).mean(),
+            ema=frame.Close.groupby(segment).transform(lambda x:x.ewm(span=period,adjust=False,min_periods=period).mean())
+            ema=ema.mask(frame.index.to_series().diff()!=step)
+            fig.add_scatter(x=frame.index.tz_convert(PL),y=ema,connectgaps=False,
                             mode="lines",name="EMA "+str(period),line={"color":color,"width":1.2})
         viewport=(frame.index[0],frame.index[-1])
         if payload:
@@ -170,6 +176,33 @@ def _dashboard(url,key,tf,count):
                 st.caption("Pełny zachowany rejestr AUTO; nie obejmuje RAW ani innych testów.")
         except Exception as exc:
             _report_error("Historia niedostępna",exc)
+        with st.expander("QUANT ENGINE / QUANT BATTLE — wyniki badawcze",expanded=False):
+            try:
+                from .quant_engine_lab import engine_summary
+                from .quant_battle import battle_metrics
+                state=payload.get("quant_engine_lab") or {}
+                st.caption("Nowy silnik: "+str(state.get("status","NOT_STARTED"))+" | ostatnia M1: "+str(state.get("last_candle_utc","BRAK")))
+                st.caption("Worker fingerprint: "+str((payload.get("meta") or {}).get("worker_source_fingerprint","UNKNOWN")))
+                if state:
+                    st.dataframe(pd.DataFrame(engine_summary(state)),hide_index=True,width="stretch")
+                    rows=state.get("signal_log") or []
+                    if rows:
+                        st.download_button("Pobierz zachowane sygnały i blokady CSV",pd.DataFrame(rows).to_csv(index=False).encode("utf-8-sig"),file_name="FOKUS_ENGINE_SIGNAL_LOG.csv",mime="text/csv",key="engine_signal_csv")
+                    lane=st.selectbox("Eksport wariantu ENGINE",list((state.get("lanes") or {}).keys()),key="engine_lane")
+                    trades=((state.get("lanes") or {}).get(lane) or {}).get("closed") or []
+                    if trades:
+                        st.download_button("Pobierz zamknięcia wariantu",pd.DataFrame(trades).to_csv(index=False).encode("utf-8-sig"),file_name="FOKUS_ENGINE_"+lane.replace(" ","_")+".csv",mime="text/csv",key="engine_trade_csv")
+                    st.caption("Log: "+str(len(rows))+" z "+str(state.get("signal_log_total",0))+" zdarzeń; maks. 240 zapisów. MAE/MFE to dolne granice ruchu MID.")
+                battle=payload.get("quant_battle") or {}
+                if battle.get("lanes"):
+                    summary=[]
+                    for name,v in battle["lanes"].items():
+                        metrics=battle_metrics(v); metrics.pop("rows",None)
+                        summary.append({"lane":name,**metrics,"reason":v.get("last_reason")})
+                    st.dataframe(pd.DataFrame(summary),hide_index=True,width="stretch")
+                st.caption("Oddzielne symulacje PAPER, nie potwierdzona rentowność. Maks. 120 zachowanych zamknięć na wariant.")
+            except Exception as exc:
+                _report_error("Raport badawczy niedostępny",exc)
 
 
 def render_stable_terminal(secret):
