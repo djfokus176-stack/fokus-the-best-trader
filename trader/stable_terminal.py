@@ -7,6 +7,7 @@ erase the others. Never render stale data as a current setup.
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from math import isfinite
+from time import monotonic
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
@@ -16,6 +17,7 @@ from .cloud_scalp_5s_ui import assess_quote_snapshot
 from .auto_sim_journal import auto_sim_journal, auto_history_range
 from .paper_display import annotate_paper_history
 from .paper_method_labels import method_attribution
+from .cloud_ws_prices import assess_streaming_candle
 
 PL=ZoneInfo("Europe/Warsaw")
 SOURCE="Capital.com DEMO REST"
@@ -60,7 +62,6 @@ def _report_error(label, exc):
     st.warning(label+" — "+type(exc).__name__+". Nie pokazuję danych jako aktualnych.")
 
 
-@st.fragment(run_every="5s")
 def _price_panel(url,key):
     try:
         record=RemoteCheckpoint(url,key,timeout=5).fetch_live_quote("US500")
@@ -75,8 +76,138 @@ def _price_panel(url,key):
             st.warning("Brak aktualnej ceny — "+str(q.get("broker_status","UNKNOWN"))+
                        " | wiek zapisu: "+str(q.get("age_seconds"))+" s | timestamp brokera: "+str(q.get("broker_update_utc")))
             st.caption("Ostatni zapis MID (nie bieżąca cena): "+format(q["mid"],".2f"))
+        return record
     except Exception as exc:
         _report_error("Cena niedostępna",exc)
+        return None
+
+
+
+TF_CHOICES={"MINUTE":"M1","MINUTE_5":"M5","MINUTE_15":"M15","HOUR":"H1"}
+TF_MINUTES={"MINUTE":1,"MINUTE_5":5,"MINUTE_15":15,"HOUR":60}
+
+
+def build_live_chart(frame, payload, record, tf, *, now=None, follow=True):
+    """Chart-only. All traces use one timezone; partial bars never enter history."""
+    frame=verified_bars(frame)
+    at=pd.Timestamp.now(tz="UTC") if now is None else pd.Timestamp(now)
+    if at.tzinfo is None:
+        raise ValueError("Chart clock must be timezone aware")
+    at=at.tz_convert("UTC")
+    step=pd.Timedelta(minutes=TF_MINUTES[tf])
+    if frame.index[-1]>at:
+        raise ValueError("Future closed candle")
+    last=frame.index[-1]
+    preview=assess_streaming_candle(record,TF_CHOICES[tf],now=at,last_closed_utc=last)
+    # A missing closed bar is not filled by a current partial observation.
+    bar=preview.get("bar") if preview.get("visible") else None
+    right=max(last,pd.Timestamp(bar["at"])) if bar else last
+    left=frame.index[0]
+    # Plotly date axes do not reliably preserve mixed offset-aware inputs.
+    # Convert ALL series, ledger markers and bounds to a common wall clock.
+    # Use UTC across an offset change to avoid duplicated autumn-hour labels.
+    zone=PL if left.tz_convert(PL).utcoffset()==right.tz_convert(PL).utcoffset() else ZoneInfo("UTC")
+    def wall(t):
+        v=pd.Timestamp(t)
+        if v.tzinfo is None:
+            raise ValueError("Naive source timestamp")
+        return v.tz_convert(zone).tz_localize(None).to_pydatetime()
+    fig=go.Figure(go.Candlestick(x=list(frame.index),
+        open=frame.Open,high=frame.High,low=frame.Low,close=frame.Close,
+        name="Zamknięte OHLC",increasing_line_color="#26a77b",decreasing_line_color="#ef5350"))
+    segment=(frame.index.to_series().diff()!=step).cumsum()
+    for period,color in ((9,"#f5ba40"),(21,"#45bdf0"),(50,"#ae8bff")):
+        ema=frame.Close.groupby(segment).transform(lambda x:x.ewm(span=period,adjust=False,min_periods=period).mean())
+        ema=ema.mask(frame.index.to_series().diff()!=step)
+        fig.add_scatter(x=list(frame.index),y=ema,connectgaps=False,
+                        mode="lines",name="EMA "+str(period),line={"color":color,"width":1.2})
+    if payload:
+        positions=chart_positions(payload,left,right)
+        annotate_paper_history(fig,positions,"US500",SOURCE,None,show_labels=True)
+        if tf=="MINUTE":
+            marker=current_setup_marker(worker_signal_radar(payload,now=at),frame,(left,last))
+            if marker:
+                fig.add_scatter(x=[marker["at"]],y=[marker["price"]],mode="markers",
+                                name=marker["label"],marker={"symbol":"diamond-open","size":15,"color":"#f5ba40"})
+    # Remove ledger events outside the displayed interval by using matching
+    # per-event arrays, preserving the original ledger and hover details.
+    for trace in fig.data:
+        if trace.type=="scatter" and str(trace.name).startswith("PAPER:"):
+            keep=[i for i,t in enumerate(trace.x) if left<=pd.Timestamp(t)<=right]
+            for field in ("x","y","text","customdata"):
+                values=getattr(trace,field,None)
+                if values is not None and not isinstance(values,str):
+                    setattr(trace,field,[values[i] for i in keep])
+    if bar:
+        fig.add_trace(go.Candlestick(x=[bar["at"]],open=[bar["open"]],high=[bar["high"]],
+            low=[bar["low"]],close=[bar["close"]],
+            name="Bieżąca — "+("BID brokera" if preview["basis"]=="BID" else "MID obserwowany"),
+            increasing_line_color="#e1b34d",decreasing_line_color="#e1b34d",opacity=.85))
+    quote=None
+    try:
+        if record:
+            q=assess_quote_snapshot(record,now=at)
+            if q["fresh"]:
+                quote=q["mid"]
+    except (ValueError,TypeError,KeyError,OverflowError):
+        pass
+    if quote is not None:
+        fig.add_hline(y=quote,line_dash="dot",line_color="#f5ba40",
+                      annotation_text="MID "+format(quote,".2f"))
+    for trace in fig.data:
+        if trace.x is not None:
+            trace.x=[wall(t) for t in trace.x]
+    lo=float(frame.Low.min()); hi=float(frame.High.max())
+    if bar:
+        lo=min(lo,float(bar["low"])); hi=max(hi,float(bar["high"]))
+    # Include the quote only if it is close to the visible candle range.
+    # Large disconnected prices must not flatten historical candles.
+    pad=max(1.,(hi-lo)*.08)
+    if quote is not None and lo-2*pad<=quote<=hi+2*pad:
+        lo=min(lo,quote);hi=max(hi,quote)
+    fig.update_layout(template="plotly_dark",height=580,xaxis_rangeslider_visible=False,
+        margin={"l":8,"r":8,"t":24,"b":8},hovermode="closest",
+        uirevision="live-follow" if follow else "manual-"+tf,
+        xaxis={"title":"Czas "+("PL" if zone==PL else "UTC"),
+               **({"range":[wall(left-step/2),wall(right+step)]} if follow else {"autorange":True})},
+        yaxis={"side":"right",**({"range":[lo-pad,hi+pad]} if follow else {"autorange":True})})
+    return fig,{"partial":bool(bar),"preview_reason":preview["reason"],
+                "quote":quote,"last":last,"missing":int(sum(max(0,int(x/step)-1) for x in frame.index.to_series().diff().dropna()))}
+
+
+@st.fragment(run_every="5s")
+def _live_chart_panel(url,key,tf,count,follow):
+    # Single quote read for both price and chart; closed OHLC and checkpoint
+    # only every 30 seconds. Last verified cache survives temporary failures.
+    record=_price_panel(url,key)
+    cache_key="stable_chart_cache_"+tf+"_"+str(count)
+    cached=st.session_state.get(cache_key,{})
+    clock=monotonic()
+    if clock-cached.get("attempt",-1e9)>=30:
+        cached={**cached,"attempt":clock,"error":None}
+        try:
+            remote=RemoteCheckpoint(url,key,timeout=8)
+            cached["frame"]=verified_bars(remote.fetch_candles("US500",tf,limit=count))
+        except Exception as exc:
+            cached["error"]=type(exc).__name__
+        try:
+            _,cached["payload"]=RemoteCheckpoint(url,key,timeout=8).fetch()
+        except Exception:
+            cached["payload"]={}
+        st.session_state[cache_key]=cached
+    if cached.get("error"):
+        st.warning("Odczyt OHLC nieudany — "+cached["error"]+"; ostatnia zweryfikowana historia, nie nowe świece.")
+    if "frame" not in cached:
+        st.info("Brak zweryfikowanych świec dla "+TF_CHOICES[tf])
+        return
+    try:
+        fig,info=build_live_chart(cached["frame"],cached.get("payload",{}),record,tf,follow=follow)
+        st.plotly_chart(fig,width="stretch",key="stable_live_chart_"+tf+"_"+str(count)+"_"+str(follow))
+        age=(pd.Timestamp.now(tz="UTC")-info["last"]).total_seconds()/60
+        st.caption("Ostatnia zamknięta: "+info["last"].tz_convert(PL).strftime("%d.%m %H:%M")+" PL | "+f"{age:.1f} min temu. Brakujące przedziały: {info['missing']}.")
+        st.caption("Bieżąca świeca: "+("widoczna, niezamknięta; nie używana w strategiach" if info["partial"] else "niedostępna — "+info["preview_reason"])+" | cena odświeżana co 5 s; archiwum co 30 s.")
+    except Exception as exc:
+        _report_error("Wykres niedostępny",exc)
 
 
 @st.fragment(run_every="30s")
@@ -111,43 +242,6 @@ def _dashboard(url,key,tf,count):
     except Exception as exc:
         payload={}
         _report_error("Checkpoint niedostępny",exc)
-    try:
-        if remote is None:
-            remote=RemoteCheckpoint(url,key,timeout=8)
-        frame=verified_bars(remote.fetch_candles("US500",tf,limit=count))
-        fig=go.Figure(go.Candlestick(x=frame.index.tz_convert(PL),
-            open=frame.Open,high=frame.High,low=frame.Low,close=frame.Close,
-            name="Zamknięte OHLC"))
-        step=pd.Timedelta(minutes={"MINUTE":1,"MINUTE_5":5,"MINUTE_15":15,"HOUR":60}[tf])
-        segment=(frame.index.to_series().diff()!=step).cumsum()
-        for period,color in ((9,"#f5ba40"),(21,"#45bdf0"),(50,"#ae8bff")):
-            ema=frame.Close.groupby(segment).transform(lambda x:x.ewm(span=period,adjust=False,min_periods=period).mean())
-            ema=ema.mask(frame.index.to_series().diff()!=step)
-            fig.add_scatter(x=frame.index.tz_convert(PL),y=ema,connectgaps=False,
-                            mode="lines",name="EMA "+str(period),line={"color":color,"width":1.2})
-        viewport=(frame.index[0],frame.index[-1])
-        if payload:
-            try:
-                positions=chart_positions(payload,*viewport)
-                annotate_paper_history(fig,positions,"US500",SOURCE,None,show_labels=True)
-                if tf=="MINUTE":
-                    marker=current_setup_marker(radar,frame,viewport)
-                    if marker:
-                        fig.add_scatter(x=[pd.Timestamp(marker["at"]).tz_convert(PL)],
-                            y=[marker["price"]],mode="markers",name=marker["label"],
-                            marker={"symbol":"diamond-open","size":15,"color":"#f5ba40"})
-            except Exception as exc:
-                _report_error("Znaczniki transakcji niedostępne",exc)
-        fig.update_layout(template="plotly_dark",height=580,xaxis_rangeslider_visible=False,
-                          margin={"l":5,"r":5,"t":20,"b":5},
-                          uirevision="stable_"+tf+"_"+str(count),
-                          xaxis={"range":[t.tz_convert(PL) for t in viewport]})
-        st.plotly_chart(fig,width="stretch",key="stable_cloud_chart")
-        last=frame.index[-1]
-        age=(pd.Timestamp.now(tz="UTC")-last).total_seconds()/60
-        st.caption("Ostatnia zamknięta świeca: "+last.tz_convert(PL).strftime("%d.%m %H:%M")+" PL | "+f"{age:.1f} min temu. Luki nie są uzupełniane sztucznie.")
-    except Exception as exc:
-        _report_error("Wykres zamkniętych świec niedostępny",exc)
     if payload:
         try:
             journal=auto_sim_journal(payload,limit=20)
@@ -216,6 +310,7 @@ def render_stable_terminal(secret):
     a,b=st.columns(2)
     choice=a.selectbox("Interwał wykresu",list(opts),key="stable_tf")
     count=b.select_slider("Liczba świec",options=[65,90,180,300],value=180,key="stable_count")
-    _price_panel(url,key)
+    follow=st.checkbox("Śledź najnowszą cenę (automatyczna oś)",value=True,key="stable_follow_live")
+    _live_chart_panel(url,key,opts[choice],count,follow)
     _dashboard(url,key,opts[choice],count)
     st.caption("Worker działa niezależnie od przeglądarki. Tryb STABILNY nie zmienia jego strategii, limitów ani zapisów.")
