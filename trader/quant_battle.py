@@ -159,7 +159,7 @@ def advance_battle(state, frame, votes, views, blockers, *, spread,
             if lane == "SMART PROTECTION" and len(frame):
                 gates += smart_blockers(previous,frame.index[-1])
                 # Same RAW model, stricter spread budget relative to ATR.
-                if eligible and "Spread" in frame and float(spread)>1.0:
+                if eligible and float(spread)>1.0:
                     gates += ("BATTLE_COST_GUARD_SPREAD_GT_1",)
             result = advance_raw_paper(previous,frame,eligible,gates,
                         spread=spread,source=source,epic=epic,enabled=True)
