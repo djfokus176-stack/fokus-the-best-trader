@@ -7,93 +7,9 @@ import os
 import time
 from datetime import datetime, timezone, timedelta
 from dataclasses import replace as dataclass_replace
-import pandas as pd
-import plotly.graph_objects as go
 import streamlit as st
-from trader.market import CapitalReadOnly, FeedError, evaluate_snapshot, PERIOD
-from trader.strategy import indicators, backtest, Decision
-from trader.strategies_pro import decide_any, ALL_STRATEGIES
-from trader.strategies_pro import research_decide_any as research_guard_decide_any
-from trader.ema50_wave import STRATEGY_NAME as WAVE_NAME
-from trader.range_rejection import NAME as RANGE_NAME
-from trader.auto_strategy import AUTO_MODE, evaluate_auto, vote_summary
-from trader.strategy_progress import progress_for_votes
-from trader.entry_frequency_audit import summarize_entry_frequency
-from trader.obstacle_ab import obstacle_ab_frequencies
-from trader.strategy_selector import market_context, PRIORITY, select_approved
-from trader.signal_audit import audit_recent_closed_bars
-from trader.legacy_v71_shadow import (evaluate_v71_shadow, LEGACY_V71_LABEL,
-                                     SENSITIVITIES as LEGACY_V71_SENSITIVITIES)
-from trader.mtf import TIMEFRAMES, LABELS, evaluate_timeframes, filter_mtf_decision, timeframe_refresh_needed
-from trader.early_watch import evaluate_early_watch
-# Cloud sometimes serves an older early_watch.py while app.py is on a newer
-# revision. The annotation is visualization-only: do not crash the complete
-# S&P 500 terminal when that optional symbol has not deployed yet.
-from trader import early_watch as _early_watch_module
-
-def annotate_watch_markers(fig, frame, *, last_bars=35, limit=8):
-    render = getattr(_early_watch_module, "annotate_watch_markers", None)
-    if not callable(render):
-        return []  # Optional decoration unavailable; PAPER remains untouched.
-    return render(fig, frame, last_bars=last_bars, limit=limit)
-
-from trader.research import chronological_report, rolling_oos, replay, stats
-from trader.mtf_replay import compare_mtf_on_m1_csv
-from trader.cloud_research_export import research_csv_from_closed_m1
-from trader.capital_history_backfill import backfill_before_archive
-from trader.news_radar import fetch_headlines, fetch_bls_schedule, macro_blackout
-from trader.storage import connect, archive, recent, recent_scan_decisions, audit_prior_paper_signals, paper_report, legacy_outcomes_count, archive_candles, load_candles
-from trader.assistant import numeric_context, answer_ai
-from trader.csv_data import read_ohlc_csv
-from trader.runtime import current_feed_status, scan_delay_seconds
-from trader.live_chart import quote_sample
-from trader.live_chart_fragment import render_independent_live_chart
-from trader.auto_news import refresh_news_state,calendar_is_current
-from trader.news_context import official_news_context
-from trader.paper_health import readiness_report, worker_age_seconds, worker_calendar_health
-from trader.scan_monitor import scan_event, append_scan_log
-from trader.chat_ui import append_message, renderable_history, preview_context
-from trader.paper_lifecycle import (
-    ensure_tables as ensure_paper_v3, queue_paper, progress_paper,
-    active_position, recent_positions, recent_events)
-from trader.paper_display import annotate_open_paper,annotate_paper_history
-from trader.paper_sounds import new_paper_events,wav_notice,SOUND_EVENTS,alert_audio
-from trader.browser_voice_player import render_voice_player
-from trader.paper_reporting import daily_weekly,performance_by_policy
-from trader.paper_audit import paper_labeled_export_table, paper_strategy_audit
-from trader.paper_method_labels import (RESEARCH_DISPLAY_ORDER, display_choice,
-    decision_attribution, method_attribution)
-from trader.fokus_3f import NAME as THREEF_NAME
-from trader.fokus_3f_ui import render_fokus_3f_research
-from trader.paper_daily_risk import paper_daily_risk, DEFAULT_DAILY_STOP_PTS
-from trader.paper_learning import strategy_scorecard
-from trader.quant_master_ui import render_quant_master_research
-from trader.forecast_audit import forecast_metrics
-from trader.remote_checkpoint import RemoteCheckpoint,remote_view_db,RemoteError,dump_state
-from trader.browser_paper_scan import run_browser_paper_scan
-from trader.telegram_alerts import dispatch_alerts, record_stale_event
-from trader.auth import (capital_credentials, active_credential, test_capital_login,
-    test_openai_model, test_telegram_token, drop_capital_session_overrides,
-    capital_credential_sources, capital_client_matches)
 from trader.access import access_configured, password_matches
 from trader.owner_auth import auth_mode, owner_email_configured, google_identity_matches, google_oidc_ready
-from trader.market_dna import analyze_market
-from trader.research_setups import RESEARCH_STRATEGIES, evaluate_research
-from trader.research_comparison import compare_research_methods
-from trader.exit_grid import compare_same_entries
-from trader.wave_ui import render_wave_reversal_research
-from trader.wave_intelligence2_ui import render_wave_intelligence2
-from trader.wave_fiveyear_ui import render_wave_fiveyear_report
-from trader.wave_forward_ui import render_wave_forward_comparison
-from trader.wave_ae_forward_ui import render_wave_ae_forward_status
-from trader.research_readiness_ui import render_research_readiness
-from trader.cloud_wave_ae_ui import render_cloud_wave_ae_replay
-from trader.cloud_gap_ui import render_cloud_gap_audit
-from trader.cloud_paper_terminal import render_cloud_terminal
-from trader.periodic_archive_ui import render_periodic_archive_ui
-from trader.cloud_scalp_5s_ui import render_cloud_scalp_5s
-from trader.cloud_mode_safety import local_scan_permitted
-from trader.feed_audit import inspect_labels,compare_clock_observations
 
 st.set_page_config(page_title='FOKU$ THE BEST TRADER',page_icon='📈',layout='wide')
 
@@ -181,6 +97,105 @@ else:
                     st.session_state['_owner_bad_attempts'] = fails
                     st.error('Niepoprawne hasło.' if fails < 5 else 'Niepoprawne hasło (wiele prób).')
         st.stop()
+
+# CLOUD recovery: authorize first, then render the small read-only terminal.
+# Do not import the large advanced dashboard until explicitly requested.
+_cloud_ready=bool(_early_secret("FOKUS_SUPABASE_URL") and _early_secret("FOKUS_SUPABASE_SECRET_KEY"))
+_cloud_setting=_early_secret("FOKUS_REMOTE_VIEW_ENABLED","auto").lower()
+_force_lite=st.query_params.get("view")=="lite"
+if _force_lite or (_cloud_ready and _cloud_setting in ("auto","true","1","yes","on")):
+    _terminal_mode=st.sidebar.radio("Widok programu",("STABILNY — wykres i sygnały","PEŁNY — zaawansowane badania"),
+                                      key="fokus_stable_view_20261202")
+    if _terminal_mode=="STABILNY — wykres i sygnały":
+        from trader.stable_terminal import render_stable_terminal
+        render_stable_terminal(_early_secret)
+        st.stop()
+
+# Existing full dashboard (no changes to its trading/research rules).
+import pandas as pd
+import plotly.graph_objects as go
+from trader.market import CapitalReadOnly, FeedError, evaluate_snapshot, PERIOD
+from trader.strategy import indicators, backtest, Decision
+from trader.strategies_pro import decide_any, ALL_STRATEGIES
+from trader.strategies_pro import research_decide_any as research_guard_decide_any
+from trader.ema50_wave import STRATEGY_NAME as WAVE_NAME
+from trader.range_rejection import NAME as RANGE_NAME
+from trader.auto_strategy import AUTO_MODE, evaluate_auto, vote_summary
+from trader.strategy_progress import progress_for_votes
+from trader.entry_frequency_audit import summarize_entry_frequency
+from trader.obstacle_ab import obstacle_ab_frequencies
+from trader.strategy_selector import market_context, PRIORITY, select_approved
+from trader.signal_audit import audit_recent_closed_bars
+from trader.legacy_v71_shadow import (evaluate_v71_shadow, LEGACY_V71_LABEL,
+                                     SENSITIVITIES as LEGACY_V71_SENSITIVITIES)
+from trader.mtf import TIMEFRAMES, LABELS, evaluate_timeframes, filter_mtf_decision, timeframe_refresh_needed
+from trader.early_watch import evaluate_early_watch
+# Cloud sometimes serves an older early_watch.py while app.py is on a newer
+# revision. The annotation is visualization-only: do not crash the complete
+# S&P 500 terminal when that optional symbol has not deployed yet.
+from trader import early_watch as _early_watch_module
+
+def annotate_watch_markers(fig, frame, *, last_bars=35, limit=8):
+    render = getattr(_early_watch_module, "annotate_watch_markers", None)
+    if not callable(render):
+        return []  # Optional decoration unavailable; PAPER remains untouched.
+    return render(fig, frame, last_bars=last_bars, limit=limit)
+
+from trader.research import chronological_report, rolling_oos, replay, stats
+from trader.mtf_replay import compare_mtf_on_m1_csv
+from trader.cloud_research_export import research_csv_from_closed_m1
+from trader.capital_history_backfill import backfill_before_archive
+from trader.news_radar import fetch_headlines, fetch_bls_schedule, macro_blackout
+from trader.storage import connect, archive, recent, recent_scan_decisions, audit_prior_paper_signals, paper_report, legacy_outcomes_count, archive_candles, load_candles
+from trader.assistant import numeric_context, answer_ai
+from trader.csv_data import read_ohlc_csv
+from trader.runtime import current_feed_status, scan_delay_seconds
+from trader.live_chart import quote_sample
+from trader.live_chart_fragment import render_independent_live_chart
+from trader.auto_news import refresh_news_state,calendar_is_current
+from trader.news_context import official_news_context
+from trader.paper_health import readiness_report, worker_age_seconds, worker_calendar_health
+from trader.scan_monitor import scan_event, append_scan_log
+from trader.chat_ui import append_message, renderable_history, preview_context
+from trader.paper_lifecycle import (
+    ensure_tables as ensure_paper_v3, queue_paper, progress_paper,
+    active_position, recent_positions, recent_events)
+from trader.paper_display import annotate_open_paper,annotate_paper_history
+from trader.paper_sounds import new_paper_events,wav_notice,SOUND_EVENTS,alert_audio
+from trader.browser_voice_player import render_voice_player
+from trader.paper_reporting import daily_weekly,performance_by_policy
+from trader.paper_audit import paper_labeled_export_table, paper_strategy_audit
+from trader.paper_method_labels import (RESEARCH_DISPLAY_ORDER, display_choice,
+    decision_attribution, method_attribution)
+from trader.fokus_3f import NAME as THREEF_NAME
+from trader.fokus_3f_ui import render_fokus_3f_research
+from trader.paper_daily_risk import paper_daily_risk, DEFAULT_DAILY_STOP_PTS
+from trader.paper_learning import strategy_scorecard
+from trader.quant_master_ui import render_quant_master_research
+from trader.forecast_audit import forecast_metrics
+from trader.remote_checkpoint import RemoteCheckpoint,remote_view_db,RemoteError,dump_state
+from trader.browser_paper_scan import run_browser_paper_scan
+from trader.telegram_alerts import dispatch_alerts, record_stale_event
+from trader.auth import (capital_credentials, active_credential, test_capital_login,
+    test_openai_model, test_telegram_token, drop_capital_session_overrides,
+    capital_credential_sources, capital_client_matches)
+from trader.market_dna import analyze_market
+from trader.research_setups import RESEARCH_STRATEGIES, evaluate_research
+from trader.research_comparison import compare_research_methods
+from trader.exit_grid import compare_same_entries
+from trader.wave_ui import render_wave_reversal_research
+from trader.wave_intelligence2_ui import render_wave_intelligence2
+from trader.wave_fiveyear_ui import render_wave_fiveyear_report
+from trader.wave_forward_ui import render_wave_forward_comparison
+from trader.wave_ae_forward_ui import render_wave_ae_forward_status
+from trader.research_readiness_ui import render_research_readiness
+from trader.cloud_wave_ae_ui import render_cloud_wave_ae_replay
+from trader.cloud_gap_ui import render_cloud_gap_audit
+from trader.cloud_paper_terminal import render_cloud_terminal
+from trader.periodic_archive_ui import render_periodic_archive_ui
+from trader.cloud_scalp_5s_ui import render_cloud_scalp_5s
+from trader.cloud_mode_safety import local_scan_permitted
+from trader.feed_audit import inspect_labels,compare_clock_observations
 
 # Drop pre-deploy market client/snapshot objects; their candle clock may be
 # OPEN-labelled instead of the new internal CLOSE-labelled convention.
