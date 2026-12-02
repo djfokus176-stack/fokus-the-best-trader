@@ -25,7 +25,8 @@ from .cloud_moving_m15 import assess_moving_m15
 from .cloud_chart_timeframes import (
     closed_chart_frame,source_resolution,sampled_chart_bar)
 from .cloud_ws_prices import assess_streaming_candle
-from .cloud_signal_radar import worker_signal_radar
+from .cloud_signal_radar import worker_signal_radar, current_setup_marker
+from .auto_sim_journal import auto_sim_journal
 from .cloud_paper_audio import cloud_paper_audio_events, advance_cloud_audio
 from .paper_sounds import alert_audio, SOUND_EVENTS
 from .browser_voice_player import render_voice_player
@@ -346,8 +347,8 @@ def render_cloud_terminal(secret_fn,default_tf="MINUTE"):
         key="cloud_price_chart_interval")
     zoom=st.select_slider(
         "🔍 ZOOM WYKRESU — ostatnie świece (tylko wygląd)",
-        options=[20,30,45,65,90,180,300],value=30,
-        key="cloud_price_chart_zoom_"+choice)
+        options=[20,30,45,65,90,180,300],value=180 if choice=="M1" else 90 if choice=="M2" else 65,
+        key="cloud_price_chart_zoom_"+choice+"_v2")
     chart_mode=st.selectbox(
         "🎯 CO POKAZAĆ NA WYKRESIE? (zapisane wejścia z historii)",
         options=["BIEŻĄCE ŚWIECE","OSTATNIE CLOSE PAPER v3",
@@ -466,6 +467,45 @@ def render_cloud_terminal(secret_fn,default_tf="MINUTE"):
     y.metric("Zapisane "+choice,str(audit["bars"]))
     z.metric("Wiek checkpointu",str(audit["age_minutes"])+" min"
              if audit["age_minutes"] is not None else "BRAK")
+    # Keep the operational view before the large diagnostic sections.
+    # This is read-only and preserves the distinction between candidate and fill.
+    st.markdown("### 🎯 SYGNAŁY FOKU$ — LONG / SHORT / WAIT")
+    live_decision=cloud_paper_decision(payload.get("meta") or {})
+    live_radar=worker_signal_radar(payload)
+    if not live_decision["fresh"]:
+        st.warning("BRAK BIEŻĄCEJ DECYZJI — nie pokazuję starego sygnału jako aktualnego.")
+    else:
+        st.info(live_decision["headline"]+" | GATES="+live_decision["gates"])
+    if live_radar["current"]:
+        st.caption("Setupy OHLC: LONG "+str(live_radar["raw_long"])+
+                   " / SHORT "+str(live_radar["raw_short"])+
+                   " | Po MTF: LONG "+str(live_radar["mtf_long"])+
+                   " / SHORT "+str(live_radar["mtf_short"])+
+                   " | VETO "+str(live_radar["veto"]))
+    else:
+        st.caption("Brak bieżących zweryfikowanych głosów: "+live_radar["reason"])
+    try:
+        compact=auto_sim_journal(payload,limit=1)
+        if compact["known"]:
+            a1,a2=st.columns(2)
+            a1.metric("AUTO: zamknięte łącznie",compact["closed"])
+            a2.metric("AUTO: otwarte teraz",int(compact["active"] is not None))
+            row=compact["active"] or compact["latest_closed"]
+            if row:
+                pnl=row.get("Wynik (pkt)")
+                st.caption("Ostatnia pozycja AUTO: "+row["Kierunek"]+
+                           " | "+row["Strategia"]+" | "+row["Status"]+
+                           " | OPEN "+row["Otwarcie (Polska)"]+
+                           " | CLOSE "+row["Zamknięcie (Polska)"]+
+                           (f" | netto {pnl:+.2f} pkt" if pnl is not None else ""))
+            st.button("🎯 Pokaż ostatnie zamknięcie AUTO na wykresie",
+                      key="cloud_jump_last_auto_"+choice,
+                      on_click=lambda: st.session_state.__setitem__(
+                          "cloud_price_chart_focus_"+choice,"OSTATNIE CLOSE PAPER v3"))
+    except (ValueError,TypeError,KeyError,OverflowError):
+        st.caption("Skrót AUTO niedostępny; rejestr pozostaje bez zmian.")
+    live_chart_slot=st.empty()
+    raw_journal_slot=st.empty()
     # Main owner view: actual durable AUTO simulated OPEN/CLOSE, before
     # the separate optional research test lanes and technical diagnostics.
     try:
@@ -628,8 +668,6 @@ def render_cloud_terminal(secret_fn,default_tf="MINUTE"):
     # Keep the real candle chart and trade journal ABOVE strategy radar.
     # They are populated below using the same verified cloud checkpoint;
     # the placeholders preserve their visual location in Streamlit.
-    live_chart_slot=st.empty()
-    raw_journal_slot=st.empty()
     # Audit is also in the top viewport, after live chart/journal placeholders.
     # The worker has already computed and stored it in Supabase; the browser
     # never creates artificial entries or alters a trading decision.
@@ -1208,6 +1246,18 @@ def render_cloud_terminal(secret_fn,default_tf="MINUTE"):
     annotate_raw_forward(candles,raw_trial,
                          start=viewport[0],end=viewport[1])
     annotate_manual_test(candles,manual_trial,viewport=viewport)
+    # A current audited candidate is distinct from a recorded PAPER fill.
+    # Plot at actual M1 candle close only; never use historical WATCH or
+    # infer an entry from market movement.
+    if choice=="M1" and chart_mode=="BIEŻĄCE ŚWIECE":
+        marker=current_setup_marker(live_radar,frame,viewport)
+        if marker is not None:
+            candles.add_trace(go.Scatter(
+                x=[marker["at"]],y=[marker["price"]],mode="markers",
+                name=marker["label"],
+                marker={"symbol":"diamond-open","size":16,
+                        "color":"#f5b942","line":{"width":2}},
+                hovertemplate=marker["label"]+"<br>Close M1: %{y:.2f}<extra></extra>"))
     open_row=next((p for p in recent_paper if p.get("status")=="OPEN"),None)
     if open_row is not None:
         annotate_open_paper(candles,open_row)
@@ -1236,7 +1286,9 @@ def render_cloud_terminal(secret_fn,default_tf="MINUTE"):
         st.caption("Wykres ceny: rzeczywiste OHLC z archiwum • EMA9 / EMA21 / EMA50 • "
                    "świece zielone = wzrost, czerwone = spadek. "
                    "🟢 LONG / 🔴 SHORT / ◆ zamknięcie z wynikiem to wyłącznie "
-                   "zapisane transakcje PAPER, nie obserwacje.")
+                   "zapisane transakcje PAPER, nie obserwacje. "
+                   "Żółty pusty romb SETUP (tylko M1) = aktualny "
+                   "kandydat workera, NIE otwarcie pozycji.")
         if focus_utc is not None and viewport is not None and (
                 viewport[0]<=_parse_utc(focus_utc)<=viewport[1]):
             when=_parse_utc(focus_utc).tz_convert("Europe/Warsaw").strftime(
