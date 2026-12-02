@@ -334,7 +334,7 @@ def remote_scan_once(remote,client,epic,tf,strategy,max_spread, *,
     ae_status=(str(ae_state.get("status","NO_NEW_M15")) if ae_state
                else "NOT_YET_PRIMED")
     backfill_state=payload.get("candle_backfill") or {}
-    backfill_enabled=(os.getenv("FOKUS_CANDLE_BACKFILL_ENABLED","false")
+    backfill_enabled=(os.getenv("FOKUS_CANDLE_BACKFILL_ENABLED","true")
                       .strip().lower() in ("true","1","yes","on"))
 
     wave_enabled=os.getenv("FOKUS_WAVE_SHADOW_ENABLED","true").strip().lower() in ("true","1","yes","on")
@@ -592,8 +592,8 @@ def remote_scan_once(remote,client,epic,tf,strategy,max_spread, *,
                          wave_audit=archive_wave_m15)
         # Optional research archive repair. Run after the normal PAPER scan,
         # never before votes, gates or position transitions. One bounded
-        # broker query per hour; disabled unless explicitly opted in.
-        if backfill_enabled:
+        # broker query per hour; explicit false still disables repair.
+        if backfill_enabled and callable(getattr(remote,"fetch_candle_times",None)):
             if not clock_confirmed_open:
                 backfill_state={**backfill_state,
                                 "status":"CLOCK_UNVERIFIED"}
