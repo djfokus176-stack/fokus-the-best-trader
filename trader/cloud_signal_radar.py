@@ -142,3 +142,36 @@ def worker_signal_radar(payload, *, now=None):
                   "reason": _limited(watch.get("reason"), 240)},
         "candle_utc": closed.isoformat(), "scan_utc": stamped.isoformat(),
     }
+
+
+def current_setup_marker(radar, frame, viewport):
+    """Only a currently audited RAW candidate at an actual closed M1.
+
+    Price is the candle CLOSE for visualization, never an entry price.
+    A conflict, WATCH, stale audit or absent candle yields no marker.
+    """
+    import pandas as pd
+    from math import isfinite
+    if not isinstance(radar,dict) or not radar.get("current") or radar.get("conflict"):
+        return None
+    long,short=radar.get("raw_long",0),radar.get("raw_short",0)
+    if bool(long)==bool(short):
+        return None
+    side="LONG" if long else "SHORT"
+    count=radar.get("mtf_long" if long else "mtf_short",0)
+    at=_utc(radar.get("candle_utc"))
+    if (at is None or not isinstance(frame,pd.DataFrame)
+            or not isinstance(frame.index,pd.DatetimeIndex)
+            or frame.index.tz is None or frame.index.has_duplicates
+            or "Close" not in frame or at not in frame.index
+            or viewport is None or not viewport[0]<=at<=viewport[1]):
+        return None
+    try:
+        price=float(frame.at[at,"Close"])
+    except (ValueError,TypeError,KeyError,OverflowError):
+        return None
+    if not isfinite(price) or price<=0:
+        return None
+    return {"at":at,"price":price,"side":side,"mtf":count,
+            "label":"SETUP "+side+" — "+("MTF OK" if count else "RAW / BEZ AKCEPTACJI MTF")+
+                    " — NIE OPEN"}

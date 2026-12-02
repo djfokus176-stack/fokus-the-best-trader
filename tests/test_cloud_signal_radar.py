@@ -151,3 +151,22 @@ def test_presentation_is_read_only_and_reuses_existing_checkpoint():
     assert "CapitalReadOnly(" not in code+radar
     assert "requests." not in radar
     assert "supabase" not in radar.lower()
+
+
+def test_marker_is_only_fresh_raw_at_actual_closed_candle():
+    import pandas as pd
+    from trader.cloud_signal_radar import current_setup_marker
+    data=fixture()
+    frame=pd.DataFrame({"Close":[7000.]},index=pd.DatetimeIndex([CANDLE]))
+    viewport=[frame.index[0]-pd.Timedelta(minutes=1),frame.index[0]+pd.Timedelta(minutes=1)]
+    assert current_setup_marker(worker_signal_radar(data,now=NOW),frame,viewport) is None
+    data["last_vote_audit"]["watch"]["side"]="LONG"
+    assert current_setup_marker(worker_signal_radar(data,now=NOW),frame,viewport) is None
+    data["last_vote_audit"]["rows"][0]["raw"]="SHORT"
+    marker=current_setup_marker(worker_signal_radar(data,now=NOW),frame,viewport)
+    assert marker["side"]=="SHORT" and marker["price"]==7000.
+    assert "NIE OPEN" in marker["label"]
+    assert current_setup_marker(worker_signal_radar(data,now="2026-11-17T15:00:00+00:00"),frame,viewport) is None
+    assert current_setup_marker(worker_signal_radar(data,now=NOW),frame.iloc[:0],viewport) is None
+    data["last_vote_audit"]["rows"][1]["raw"]="LONG"
+    assert current_setup_marker(worker_signal_radar(data,now=NOW),frame,viewport) is None
