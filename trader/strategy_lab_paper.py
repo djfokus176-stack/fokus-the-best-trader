@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 from .strategy_lab_registry import BY_ID
 from .strategy_lab_rules import (OHLC_IDS,EXTERNAL_IDS,VERSION,TF,STEP,NY,
-    valid_ohlc,features,evaluate,session_book,session_bounds)
+    valid_ohlc,features,evaluate,session_book,session_bounds,SESSION_IDS)
 
 SOURCE="Capital.com DEMO REST"
 SCHEMA=1
@@ -66,6 +66,12 @@ def entry_from_quote(signal,q,tick,slip,commission):
     if not (stop<entry<target if long else target<entry<stop):return None
     at=_stamp(q["utc"]); bounds=session_bounds(at.tz_convert(NY).date())
     end=at+pd.Timedelta(minutes=20*STEP[signal["tf"]])
+    if signal["sid"] in SESSION_IDS:
+        if not bounds or not bounds[0]<=at<bounds[1]:
+            return None
+        minute=(at-bounds[0]).total_seconds()/60
+        if signal["sid"] in ("S12","S13","S30") and minute>=90:return None
+        if signal["sid"]=="S14" and minute>=120:return None
     if bounds and bounds[0]<=at<bounds[1]:
         end=bounds[1] if signal["sid"] in ("S39","S40") else min(end,bounds[1])
     return {**signal,"status":"OPEN","opened_utc":q["utc"],"entry_bid":q["bid"],
@@ -202,14 +208,14 @@ def advance_lab(state,snapshots,record,blockers,*,now=None,history=None,
                 continue
             if q and _stamp(q["utc"])>_stamp(pending["detected_utc"]):
                 # Require the strategy's own TF to still be verified.
-                if pending["tf"] not in frames or (sid=="S10" and "MINUTE_15" not in frames):
+                if pending["tf"] not in frames or (sid=="S10" and not all(k in frames for k in ("MINUTE_5","MINUTE_15"))):
                     _log(data,lane,sid,"PENDING_WAIT_VERIFIED_TF",at);continue
                 if _daily_loss(lane,at)>=20:
                     lane["pending"]=None;reserved-=1
                     _log(data,lane,sid,"RISK_LIMIT",at);continue
                 p=entry_from_quote(pending,q,pending["tick_model"],pending["slippage_model"],pending["commission_model"])
                 if p is None:
-                    _log(data,lane,sid,"PENDING_SPREAD_HIGH",at);continue
+                    _log(data,lane,sid,"PENDING_SPREAD_OR_SESSION",at);continue
                 lane["pending"]=None;lane["active"]=p
                 _voice(data,p,"OPEN");_log(data,lane,sid,"OPEN_"+p["side"],at,side=p["side"],event=p["id"])
             else:_log(data,lane,sid,"PENDING_WAIT_NEXT_QUOTE",at)

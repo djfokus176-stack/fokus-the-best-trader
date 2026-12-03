@@ -154,15 +154,16 @@ def session_book(old,frame,at,history=None):
         for n in (5,15,30):
             stop=start+pd.Timedelta(minutes=n)
             if at>=stop:
-                row=exact_range(frame,start,stop)
-                if row:today[str(n)]=row
-        stop=end-pd.Timedelta(minutes=30)
-        t=stop-pd.Timedelta(minutes=30)
-        if t in frame.index and at>=t:
-            today["1500"]=float(frame.loc[t,"Close"]) if end.hour in (20,21) else None
-        # only full-length cash sessions qualify for S39/40
-        if (end-start).total_seconds()==390*60 and start+pd.Timedelta(minutes=330) in frame.index:
-            today["1500"]=float(frame.loc[start+pd.Timedelta(minutes=330),"Close"])
+                for bars in (frame,history):
+                    if not valid_ohlc(bars):continue
+                    row=exact_range(bars,start,stop)
+                    if row:today[str(n)]=row
+        # Only full-length cash sessions qualify for S39/40.
+        t=start+pd.Timedelta(minutes=330)
+        if (end-start).total_seconds()==390*60 and at>=t:
+            for bars in (frame,history):
+                if valid_ohlc(bars) and t in bars.index:
+                    today["1500"]=float(bars.loc[t,"Close"])
     for bars in (frame,history):
         if not valid_ohlc(bars):continue
         for d in set(bars.index.tz_convert(NY).date):
@@ -178,15 +179,15 @@ def session_inputs(book,at):
     daily=book.get("daily",{}); previous=daily.get(prior.isoformat()) if prior else None
     # ATR D1 requires 15 successive complete prior RTH days, not arbitrary 14 rows.
     keys=[]; d=prior
-    for _ in range(15):
-        if d is None:break
+    for _ in range(40):
+        if d is None or d.isoformat() not in daily:break
         keys.append(d.isoformat());d=previous_session(d)
     atr=None
-    if len(keys)==15 and all(k in daily for k in keys):
+    if len(keys)>=15:
         rows=[daily[k] for k in reversed(keys)]
         trs=[max(b["high"]-b["low"],abs(b["high"]-a["close"]),abs(b["low"]-a["close"]))
              for a,b in zip(rows,rows[1:])]
-        atr=float(np.mean(trs))
+        atr=float(wilder(pd.Series(trs),14).iloc[-1])
     return previous,atr
 
 def evaluate(sid,d,*,context=None,mtf=None):
@@ -269,6 +270,9 @@ def evaluate(sid,d,*,context=None,mtf=None):
             for sign,level in ((1,q.HH20),(-1,q.LL20)):
                 if not isfinite(level):continue
                 if sign*(q.Close-level)<=buf:continue
+                prior=d.iloc[i-1]
+                prior_level=prior.HH20 if sign==1 else prior.LL20
+                if sign*(prior.Close-prior_level)>prior.B:continue
                 after=d.iloc[i+1:-1]
                 if sign==1 and (after.Close<level-2*buf).any():continue
                 if sign==-1 and (after.Close>level+2*buf).any():continue
@@ -288,10 +292,13 @@ def evaluate(sid,d,*,context=None,mtf=None):
         long=L<a.LL20-b and C>a.LL20+b and C>O;short=H>a.HH20+b and C<a.HH20-b and C<O
     elif n==22:
         ph,pl=pivots(d.iloc[:-1],"high"),pivots(d.iloc[:-1],"low")
-        if not ph or not pl:return "WAIT","PIVOTS_INSUFFICIENT",None
-        lo=d.Low.iloc[pl[-1]];hi=d.High.iloc[ph[-1]]
-        long=p.Low<lo-p.B and P>lo+p.B and C>p.High
-        short=p.High>hi+p.B and P<hi-p.B and C<p.Low
+        if not ph and not pl:return "WAIT","PIVOTS_INSUFFICIENT",None
+        if pl:
+            lo=d.Low.iloc[pl[-1]]
+            long=p.Low<lo-p.B and P>lo+p.B and C>p.High
+        if ph:
+            hi=d.High.iloc[ph[-1]]
+            short=p.High>hi+p.B and P<hi-p.B and C<p.Low
     elif n in (23,24,25,26):
         for sign,kind in ((1,"low"),(-1,"high")):
             if n==23 and sign==-1 or n==24 and sign==1:continue
