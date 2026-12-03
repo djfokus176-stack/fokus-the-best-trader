@@ -46,6 +46,7 @@ from .fokus_3f_forward import advance_3f_forward, forward_3f_scorecard
 from .worker_scan_health import advance_scan_quality
 from .quant_battle import advance_battle
 from .quant_engine_lab import advance_engine
+from .strategy_lab_paper import advance_lab
 
 
 def source_fingerprint():
@@ -99,7 +100,7 @@ def scan_once(client,epic,tf,strategy,max_spread,db, *,
               slippage=.25,enable_setups=True,strict_macro=True,
               calendar_fetch=fetch_bls_schedule,telegram_token="",
               telegram_chat_id="",telegram_enabled=False,remote=None,
-              reviewer=None,learning=None,wave_audit=None):
+              reviewer=None,learning=None,wave_audit=None,lab_reviewer=None):
     """One accountable v3 scan, using Capital DEMO + closed bars only.
 
     Existing PAPER can progress independently of new-signal permissions;
@@ -264,6 +265,11 @@ def scan_once(client,epic,tf,strategy,max_spread,db, *,
             reviewer(main,verdict,auto_votes,views,reasons)
         except Exception:
             pass  # A paid commentary failure must not alter PAPER accounting.
+    if lab_reviewer is not None:
+        try:
+            lab_reviewer(snapshots,tuple(reasons))
+        except Exception:
+            pass  # independent lab must never stop AUTO
     queued=None
     if not reasons and verdict.action in ("LONG","SHORT"):
         policy=os.getenv("FOKUS_PAPER_EXIT_POLICY","fixed").strip().lower()
@@ -322,6 +328,7 @@ def remote_scan_once(remote,client,epic,tf,strategy,max_spread, *,
     raw_test_state=payload.get("raw_m1_forward_paper") or {}
     battle_state=payload.get("quant_battle") or {}
     engine_state=payload.get("quant_engine_lab") or {}
+    lab_state=payload.get("strategy_lab_v1") or {}
     manual_test_state=payload.get("manual_paper_test") or {}
     periodic_archive_before=payload.get("periodic_audit_archive") or {}
     wave_state=payload.get("wave_shadow") or {}
@@ -581,6 +588,73 @@ def remote_scan_once(remote,client,epic,tf,strategy,max_spread, *,
         wave_status=("OK_M15_"+str(wave_state["last_closed_utc"])[:19]+
                      "_N="+str(wave_state["events_retained"]))
         return wave_status
+    # Separate lab state is stored in the same versioned checkpoint. No
+    # changes to AUTO or existing tables; reserve space before new setups.
+    import json
+    lab_admit=len(json.dumps(payload,ensure_ascii=False,separators=(",",":"),allow_nan=False).encode("utf-8"))<2_000_000
+    lab_called=False
+    def review_strategy_lab(snapshots,blockers):
+        nonlocal lab_state,lab_called
+        lab_called=True
+        if tf!="MINUTE" or epic!="US500":
+            return
+        if not clock_confirmed_open:
+            lab_state={**lab_state,"status":"CLOCK_UNVERIFIED","heartbeat":datetime.now(timezone.utc).isoformat()}
+            return
+        try:
+            from .strategy_lab_rules import NY,session_bounds
+            import pandas as pd
+            from .strategy_lab_registry import BY_ID
+            enabled=os.getenv("FOKUS_STRATEGY_LAB_ENABLED","true").strip().lower() in ("1","true","yes","on")
+            disabled={x.strip().upper() for x in os.getenv("FOKUS_STRATEGY_LAB_DISABLED","").split(",") if x.strip()}
+            if not disabled.issubset(BY_ID):
+                raise ValueError("Invalid disabled strategy ID")
+            # Owner switch settings (optional separate table; no checkpoint
+            # CAS conflict with the scanner). Environment remains master stop.
+            control=lab_state.get("control") or {}
+            try:
+                from .strategy_lab_control import read_control
+                if callable(getattr(remote,"_call",None)):
+                    control=read_control(remote)
+            except Exception:
+                # Preserve last known owner selections if the table/feed fails.
+                pass
+            if control:
+                enabled=enabled and bool(control.get("enabled",False))
+                disabled|=set(control.get("disabled") or [])
+            history=None
+            now=pd.Timestamp.now(tz="UTC")
+            day=now.tz_convert(NY).date()
+            bounds=session_bounds(day)
+            book=lab_state.get("session_book") or {}
+            # One archive read on the first scan of a day and one after cash
+            # close, against already stored broker data (not extra broker API).
+            phase="after_close" if bounds and now>=bounds[1] else "intraday"
+            probe=day.isoformat()+":"+phase
+            if lab_state.get("history_probe")!=probe and callable(getattr(remote,"fetch_candles",None)):
+                try:
+                    history=remote.fetch_candles(epic,"MINUTE",limit=1000)
+                except (RemoteError,ValueError,TypeError):
+                    pass
+                lab_state={**lab_state,"history_probe":probe}
+            record=None
+            if callable(getattr(remote,"fetch_live_quote",None)):
+                try:
+                    record=remote.fetch_live_quote(epic)
+                except (RemoteError,ValueError,TypeError):
+                    pass
+            # Time freshness measured after reads, never against earlier wall time.
+            now=pd.Timestamp.now(tz="UTC")
+            lab_state=advance_lab(lab_state,snapshots,record,blockers,now=now,history=history,
+                enabled=enabled,disabled=disabled,admit=lab_admit,
+                tick=float(os.getenv("FOKUS_LAB_MODEL_TICK","0.1")),
+                slip=float(os.getenv("FOKUS_LAB_MODEL_SLIPPAGE","0.25")),
+                commission=float(os.getenv("FOKUS_LAB_MODEL_COMMISSION_PTS","0")))
+            if control:
+                lab_state["control"]=control
+            lab_state["control_status"]="OWNER_TABLE" if control else "ENV_ONLY"
+        except Exception as exc:
+            lab_state={**lab_state,"status":"ERROR_"+type(exc).__name__,"heartbeat":datetime.now(timezone.utc).isoformat()}
     db=sqlite3.connect(":memory:")
     try:
         restore_state(db,payload)
@@ -589,7 +663,12 @@ def remote_scan_once(remote,client,epic,tf,strategy,max_spread, *,
                          calendar_fetch=calendar_fetch,telegram_enabled=False,
                          remote=remote,reviewer=review_snapshot,
                          learning=previous_shadow_report,
-                         wave_audit=archive_wave_m15)
+                         wave_audit=archive_wave_m15,lab_reviewer=review_strategy_lab)
+        if not lab_called and tf=="MINUTE":
+            # A scanner early return never implies a live setup. Preserve
+            # pending/open/closed records and report the actual scan gate.
+            lab_state={**lab_state,"status":"SCAN_UNAVAILABLE","scan_status":str(status)[:160],
+                       "heartbeat":datetime.now(timezone.utc).isoformat()}
         # Optional research archive repair. Run after the normal PAPER scan,
         # never before votes, gates or position transitions. One bounded
         # broker query per hour; explicit false still disables repair.
@@ -623,6 +702,8 @@ def remote_scan_once(remote,client,epic,tf,strategy,max_spread, *,
         if tf=="MINUTE":
             manual_test_state=expire_request_only(manual_test_state)
         payload["manual_paper_test"]=manual_test_state
+        if lab_state:
+            payload["strategy_lab_v1"]=lab_state
         payload["manual_paper_test_report"]=manual_report(manual_test_state)
         if backfill_state:
             payload["candle_backfill"]=backfill_state
