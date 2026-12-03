@@ -229,6 +229,9 @@ def advance_lab(state,snapshots,record,blockers,*,now=None,history=None,
         bar=d.index[-1].isoformat()
         if lane.get("bar")==bar:continue
         action,reason,event=evaluate(sid,d,context=book,mtf=frames)
+        last=d.iloc[-1]
+        lane["last_features"]={k:round(float(last[k]),5) for k in ("Open","High","Low","Close","ATR","B","E9","E21","E50","ADX","RSI","HH10","LL10","HH20","LL20") if isfinite(float(last[k]))}
+        lane["last_features"].update(UP=bool(last.UP),DOWN=bool(last.DOWN))
         prior_action=lane.get("condition")
         if prior_action is None and sid not in EXPLICIT_EVENTS and event is None and len(d)>250:
             prior_action=evaluate(sid,d.iloc[:-1],context=book,mtf=frames)[0]

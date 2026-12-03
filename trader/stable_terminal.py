@@ -297,6 +297,11 @@ def _dashboard(url,key,tf,count):
                 st.caption("Oddzielne symulacje PAPER, nie potwierdzona rentowność. Maks. 120 zachowanych zamknięć na wariant.")
             except Exception as exc:
                 _report_error("Raport badawczy niedostępny",exc)
+        try:
+            from .strategy_lab_ui import render_strategy_lab
+            render_strategy_lab(payload,remote)
+        except Exception as exc:
+            _report_error("Strategy Lab niedostępny",exc)
 
 
 def render_stable_terminal(secret):
