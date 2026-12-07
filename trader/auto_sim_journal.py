@@ -49,7 +49,7 @@ def _price(value):
 
 def auto_sim_journal(payload, *, limit=20):
     """Summarize AUTO-only confirmed states from one saved checkpoint."""
-    blank={"known":False,"opened":0,"closed":0,"active":None,"pending":None,
+    blank={"known":False,"opened":0,"closed":0,"active":None,"pending":None,"pending_setup_utc":None,
            "invalidated":0,"incomplete":0,"latest_closed":None,
            "net_pts":0.0,"rows":[]}
     if not isinstance(payload,dict) or not isinstance(payload.get("tables"),dict):
@@ -128,6 +128,7 @@ def auto_sim_journal(payload, *, limit=20):
     completed.sort(key=lambda t:t[0],reverse=True)
     result["active"]=active[0][1] if active else None
     result["pending"]=pending[0][1] if pending else None
+    result["pending_setup_utc"]=pending[0][0].isoformat() if pending else None
     result["closed"]=len(completed)
     result["opened"]=len(active)+len(completed)
     result["latest_closed"]=completed[0][1] if completed else None

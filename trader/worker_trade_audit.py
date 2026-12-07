@@ -162,6 +162,16 @@ def read_only_archive_counts(payload, *, now=None):
     result["auto_daily_brake"]=(
         "ON" if flag is True else "OFF" if flag is False else "UNKNOWN")
     result["feed_issue"]=_safe_feed_issue(meta)
+    if result["feed_issue"]=="CORRUPT_OHLC":
+        summary=str(meta.get("last_scan_summary") or "")[:350]
+        bad=re.search(r"odrzucono (\\d+) rekordów",summary)
+        tail=re.search(r"Ostatnia poprawna seria: (\\d+)",summary)
+        result["feed_bad_bars"]=int(bad.group(1)) if bad else "UNKNOWN"
+        result["feed_clean_tail"]=int(tail.group(1)) if tail else "UNKNOWN"
+        result["feed_bad_latest"]="YES" if "Wadliwa najnowsza świeca" in summary else "UNKNOWN"
+        result["feed_bad_kind"]=("CROSSED_BID_ASK" if "bid > ask" in summary else
+            "OHLC_GEOMETRY" if "Niespójne OHLC" in summary else
+            "NONFINITE_PRICE" if "NaN/Infinity" in summary else "UNKNOWN")
     # A non-secret 12-hex source digest confirms which worker code produced
     # the checkpoint. Do NOT expose environment, git auth or full file text.
     fingerprint=meta.get("worker_source_fingerprint")

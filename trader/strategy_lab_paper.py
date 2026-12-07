@@ -167,6 +167,7 @@ def advance_lab(state,snapshots,record,blockers,*,now=None,history=None,
     data={**old,"schema":SCHEMA,"version":VERSION,"lanes":{},
           "log":list(old.get("log") or []),"voice":list(old.get("voice") or []),
           "heartbeat":at.isoformat(),"status":"FORWARD_OBSERVED_QUOTES_PAPER" if enabled else "DISABLED"}
+    data.pop("scan_status",None)
     # Every strategy has an independent slot and actual closed ledger.
     # An unrelated H1/AUTO drawdown does not veto an M1-only strategy.
     gates=tuple(x for x in (blockers or ()) if x not in ("INCOMPLETE_MTF","PAPER_DAILY_DRAWDOWN_LIMIT"))
@@ -268,6 +269,50 @@ def advance_lab(state,snapshots,record,blockers,*,now=None,history=None,
     data["quote_status"]="FRESH_OBSERVED" if q else "STALE_OR_MISSING"
     data["config"]={"disabled":sorted(disabled),"tick_model":tick,"slippage_model":slip,"commission_model":commission,"enabled":bool(enabled)}
     return data
+
+def advance_unavailable_lab(state,record,scan_status,*,now=None,market_tradeable=False):
+    """Maintain existing observed-quote positions when OHLC scanning fails.
+
+    No rule evaluation, no new entries. Cancel pending candidates immediately;
+    do not retain a stale 'FRESH_OBSERVED' label across a failed scan.
+    Open positions can settle only on a fresh independently observed quote
+    while the broker's current scan explicitly reports TRADEABLE.
+    """
+    at=_stamp(now if now is not None else datetime.now(timezone.utc))
+    if at is None:raise ValueError("Invalid clock")
+    old=state if isinstance(state,dict) else {}
+    if old.get("schema")!=SCHEMA:
+        return {**old,"status":"SCAN_UNAVAILABLE","scan_status":str(scan_status)[:160],
+                "heartbeat":at.isoformat(),"quote_status":"NOT_CHECKED"}
+    q=observed_quote(record,at) if market_tradeable else None
+    data={**old,"lanes":{},"log":list(old.get("log") or []),"voice":list(old.get("voice") or []),
+          "status":"SCAN_UNAVAILABLE","scan_status":str(scan_status)[:160],
+          "heartbeat":at.isoformat(),"quote_status":"FRESH_OBSERVED" if q else "STALE_OR_MISSING"}
+    for sid,prior in (old.get("lanes") or {}).items():
+        lane={**prior,"closed":list(prior.get("closed") or [])}
+        data["lanes"][sid]=lane
+        pending=lane.get("pending")
+        if pending:
+            lane["pending"]=None
+            _log(data,lane,sid,"PENDING_CANCELLED_SCAN_UNAVAILABLE",at,
+                 side=pending["side"],event=pending["id"])
+        active=lane.get("active")
+        if active:
+            if q:
+                updated,closed=settle_position(active,q)
+                lane["active"]=updated
+                if closed:
+                    lane["closed"].append(closed)
+                    _voice(data,closed,"CLOSE")
+                    _log(data,lane,sid,closed["status"],at,side=closed["side"],event=closed["id"])
+                else:_log(data,lane,sid,"OPEN_MANAGED_SCAN_UNAVAILABLE",at)
+            else:_log(data,lane,sid,"OPEN_WAIT_FRESH_QUOTE",at)
+        elif not pending:
+            lane["reason"]="DATA_MISSING_EXTERNAL" if sid in EXTERNAL_IDS else "SCAN_UNAVAILABLE"
+    reserved=sum(len(v.get("closed") or [])+int(bool(v.get("active") or v.get("pending"))) for v in data["lanes"].values())
+    data["capacity"]={**(old.get("capacity") or {}),"reserved":reserved,"max":MAX_TRADES,"admission":False}
+    return data
+
 
 def metrics(rows):
     vals=[float(p["pnl_pts"]) for p in rows]; n=len(vals)

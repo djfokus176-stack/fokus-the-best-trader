@@ -196,7 +196,7 @@ def _render_signal(payload,record):
         st.caption("Skan UTC: "+view["scan_utc"])
     row=view["active"] or (view["pending"] if view["action"]!="WAIT" else None)
     if row:
-        st.caption(("Pozycja symulowana — nie nowe wejście" if view["active"] else "Plan symulacji — oczekuje na realizację")+" | "+row["Kierunek"]+" | "+row["Strategia"])
+        st.caption(("Ostatni zapis pozycji symulowanej — nie nowe wejście" if view["active"] else "Plan symulacji — oczekuje na realizację")+" | "+row["Kierunek"]+" | "+row["Strategia"])
         a,b,c=st.columns(3)
         def fmt(key):
             v=row.get(key)
@@ -204,6 +204,18 @@ def _render_signal(payload,record):
         a.metric("Zapisane wejście MID",fmt("Wejście (pkt)"))
         b.metric("SL",fmt("SL (pkt)"))
         c.metric("TP",fmt("TP (pkt)"))
+    # Lab trades are not AUTO markers. Show the committed separate portfolio
+    # totals here, so lack of an AUTO marker never means no Lab trades.
+    lab=payload.get("strategy_lab_v1") if isinstance(payload,dict) else None
+    if isinstance(lab,dict) and isinstance(lab.get("lanes"),dict):
+        lanes=[v for v in lab["lanes"].values() if isinstance(v,dict)]
+        closed=sum(len(v["closed"]) for v in lanes if isinstance(v.get("closed"),list))
+        active=sum(bool(v.get("active")) for v in lanes)
+        pending=sum(bool(v.get("pending")) for v in lanes)
+        st.caption("STRATEGY LAB (oddzielnie od AUTO) — zapisane: "+
+                   str(closed)+" zamknięć | "+str(active)+" otwartych | "+str(pending)+" oczekujących")
+        st.caption("Stan LAB: "+str(lab.get("status","UNKNOWN"))+
+                   " | ostatni zapis UTC: "+str(lab.get("heartbeat","BRAK")))
     st.caption("Wyłącznie analiza i symulacja. Brak potwierdzonej rentowności; nie jest to polecenie transakcji.")
 
 
