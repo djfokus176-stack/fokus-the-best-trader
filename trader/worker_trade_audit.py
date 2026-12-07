@@ -178,6 +178,22 @@ def read_only_archive_counts(payload, *, now=None):
                           len(gates.group(1))<=48 else "UNKNOWN")
     # The six-strategy diagnostic is valid only when it belongs to this
     # exact fresh, timestamp-matched scan (never reuse yesterday's votes).
+    # Lab is a distinct ledger; absence is UNKNOWN, not zero positions.
+    lab=payload.get("strategy_lab_v1")
+    if isinstance(lab,dict):
+        lanes=lab.get("lanes")
+        result["lab_status"]=str(lab.get("status","UNKNOWN"))[:48]
+        result["lab_quote_status"]=str(lab.get("quote_status","UNKNOWN"))[:48]
+        if isinstance(lanes,dict):
+            verified=[v for v in lanes.values() if isinstance(v,dict)]
+            result["lab_lanes"]=len(verified)
+            result["lab_closed"]=sum(len(v["closed"]) for v in verified if isinstance(v.get("closed"),list))
+            result["lab_active"]=sum(bool(v.get("active")) for v in verified)
+            result["lab_pending"]=sum(bool(v.get("pending")) for v in verified)
+        else:
+            result["lab_lanes"]="UNKNOWN"
+    else:
+        result["lab_status"]="NOT_REPORTED"
     result.update(verified_auto_wait_diagnosis(payload,now=current))
     return result
 
