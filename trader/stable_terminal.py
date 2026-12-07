@@ -18,6 +18,7 @@ from .auto_sim_journal import auto_sim_journal, auto_history_range
 from .paper_display import annotate_paper_history
 from .paper_method_labels import method_attribution
 from .cloud_ws_prices import assess_streaming_candle
+from .signal_view import signal_view
 
 PL=ZoneInfo("Europe/Warsaw")
 SOURCE="Capital.com DEMO REST"
@@ -175,6 +176,37 @@ def build_live_chart(frame, payload, record, tf, *, now=None, follow=True):
                 "quote":quote,"last":last,"missing":int(sum(max(0,int(x/step)-1) for x in frame.index.to_series().diff().dropna()))}
 
 
+def _render_signal(payload,record):
+    fresh=False
+    try:
+        fresh=bool(record and assess_quote_snapshot(record)["fresh"])
+    except (ValueError,TypeError,KeyError,OverflowError):
+        pass
+    view=signal_view(payload,fresh)
+    st.markdown("### US500 — bieżący sygnał analityczny")
+    if view["action"]=="LONG":
+        st.success("LONG — SETUP BADAWCZY")
+    elif view["action"]=="SHORT":
+        st.error("SHORT — SETUP BADAWCZY")
+    else:
+        st.warning("WAIT — BRAK NOWEGO WEJŚCIA")
+    st.caption(view["reason"]+" | "+view["method"])
+    st.caption("Obserwowany kierunek: "+view["observation"]+" (nie sygnał wejścia)")
+    if view["scan_utc"]:
+        st.caption("Skan UTC: "+view["scan_utc"])
+    row=view["active"] or (view["pending"] if view["action"]!="WAIT" else None)
+    if row:
+        st.caption(("Pozycja symulowana — nie nowe wejście" if view["active"] else "Plan symulacji — oczekuje na realizację")+" | "+row["Kierunek"]+" | "+row["Strategia"])
+        a,b,c=st.columns(3)
+        def fmt(key):
+            v=row.get(key)
+            return format(v,".2f") if v is not None else "—"
+        a.metric("Zapisane wejście MID",fmt("Wejście (pkt)"))
+        b.metric("SL",fmt("SL (pkt)"))
+        c.metric("TP",fmt("TP (pkt)"))
+    st.caption("Wyłącznie analiza i symulacja. Brak potwierdzonej rentowności; nie jest to polecenie transakcji.")
+
+
 @st.fragment(run_every="5s")
 def _live_chart_panel(url,key,tf,count,follow):
     # Single quote read for both price and chart; closed OHLC and checkpoint
@@ -195,6 +227,10 @@ def _live_chart_panel(url,key,tf,count,follow):
         except Exception:
             cached["payload"]={}
         st.session_state[cache_key]=cached
+    try:
+        _render_signal(cached.get("payload",{}),record)
+    except Exception as exc:
+        _report_error("Sygnał niedostępny",exc)
     if cached.get("error"):
         st.warning("Odczyt OHLC nieudany — "+cached["error"]+"; ostatnia zweryfikowana historia, nie nowe świece.")
     if "frame" not in cached:
@@ -257,9 +293,9 @@ def _dashboard(url,key,tf,count):
             c3.metric("Otwarte teraz",int(journal["active"] is not None))
             if journal["active"]:
                 st.write(journal["active"])
-            if journal["rows"]:
-                st.markdown("#### Ostatnie zamknięte AUTO")
-                st.dataframe(pd.DataFrame(journal["rows"]),hide_index=True,width="stretch")
+            with st.expander("Historia symulacji — ostatnie zamknięte AUTO",expanded=False):
+                if journal["rows"]:
+                    st.dataframe(pd.DataFrame(journal["rows"]),hide_index=True,width="stretch")
             with st.expander("Pełne archiwum — eksport",expanded=False):
                 all_rows=auto_history_range(payload)["rows"]
                 if all_rows:
