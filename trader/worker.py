@@ -46,7 +46,7 @@ from .fokus_3f_forward import advance_3f_forward, forward_3f_scorecard
 from .worker_scan_health import advance_scan_quality
 from .quant_battle import advance_battle
 from .quant_engine_lab import advance_engine
-from .strategy_lab_paper import advance_lab
+from .strategy_lab_paper import advance_lab, advance_unavailable_lab
 
 
 def source_fingerprint():
@@ -664,11 +664,26 @@ def remote_scan_once(remote,client,epic,tf,strategy,max_spread, *,
                          remote=remote,reviewer=review_snapshot,
                          learning=previous_shadow_report,
                          wave_audit=archive_wave_m15,lab_reviewer=review_strategy_lab)
-        if not lab_called and tf=="MINUTE":
-            # A scanner early return never implies a live setup. Preserve
-            # pending/open/closed records and report the actual scan gate.
-            lab_state={**lab_state,"status":"SCAN_UNAVAILABLE","scan_status":str(status)[:160],
-                       "heartbeat":datetime.now(timezone.utc).isoformat()}
+        if not lab_called and tf=="MINUTE" and epic=="US500":
+            # Failed OHLC is not a new setup. Cancel pending candidates;
+            # only manage already-open observed-quote LAB positions when
+            # the independent quote and this cycle's market status are valid.
+            record=None
+            market_ok=bool(clock_confirmed_open and re.search(
+                r"(?:^| / )BROKER_STATUS=TRADEABLE(?: / |$)",str(status)))
+            has_active=any(v.get("active") for v in (lab_state.get("lanes") or {}).values()
+                           if isinstance(v,dict))
+            if market_ok and has_active and callable(getattr(remote,"fetch_live_quote",None)):
+                try:
+                    record=remote.fetch_live_quote(epic)
+                except (RemoteError,ValueError,TypeError):
+                    pass
+            try:
+                lab_state=advance_unavailable_lab(lab_state,record,status,
+                    market_tradeable=market_ok,now=datetime.now(timezone.utc))
+            except (ValueError,TypeError,KeyError,OverflowError,RuntimeError) as exc:
+                lab_state={**lab_state,"status":"ERROR_"+type(exc).__name__,
+                           "quote_status":"NOT_CHECKED","heartbeat":datetime.now(timezone.utc).isoformat()}
         # Optional research archive repair. Run after the normal PAPER scan,
         # never before votes, gates or position transitions. One bounded
         # broker query per hour; explicit false still disables repair.
