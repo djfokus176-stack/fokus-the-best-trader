@@ -206,6 +206,55 @@ def _validated_h1_forming_spread_with_m1(snapshots, max_spread: float):
         "M1_CURRENT_SPREAD_VERIFIED; NO_OHLC_REPAIR"))
 
 
+def recover_closed_m1(client, epic, max_spread, *, now=None):
+    """Independent broker range re-read with a separate current quote.
+    Do not use the damaged forming candle, alter a bad bar, or fill a gap.
+    The range must contain the entire 300-minute closed history.
+    """
+    from .market import Snapshot, FeedError
+    import math
+    if getattr(client,"environment",None)!="DEMO":
+        return None
+    if not callable(getattr(client,"historical_closed_candles",None)) or not callable(getattr(client,"market_quote",None)):
+        return None
+    at=pd.Timestamp.now(tz="UTC") if now is None else pd.Timestamp(now)
+    if at.tzinfo is None:return None
+    # Give a newly closed candle time to appear in the range endpoint.
+    end=(at-pd.Timedelta(seconds=10)).floor("min")
+    start=end-pd.Timedelta(minutes=300)
+    try:
+        f=client.historical_closed_candles(epic,"MINUTE",start,end-pd.Timedelta(minutes=1),max_count=300)
+        expected=pd.date_range(start+pd.Timedelta(minutes=1),end,freq="min")
+        if not isinstance(f,pd.DataFrame) or not f.index.equals(expected):
+            return None
+        if f.attrs.get("quarantined_candles"):
+            return None
+        for o,h,l,c,sp in f[["Open","High","Low","Close","Spread"]].itertuples(index=False,name=None):
+            if not all(math.isfinite(float(x)) for x in (o,h,l,c,sp)) or not 0<l<=min(o,c)<=max(o,c)<=h or sp<0:
+                return None
+        quote=client.market_quote(epic)
+        checked=pd.Timestamp.now(tz="UTC") if now is None else at
+        if quote.epic!=epic or quote.environment!="DEMO" or not quote.fresh or quote.status!="TRADEABLE" or quote.delay_seconds!=0:
+            return None
+        vendor=pd.Timestamp(quote.update_utc)
+        received=pd.Timestamp(quote.received_utc)
+        if vendor.tzinfo is None or received.tzinfo is None:
+            return None
+        if not all(0<=(checked-t).total_seconds()<=30 for t in (vendor,received)):
+            return None
+        bid,ask=float(quote.bid),float(quote.ask)
+        spread=float(quote.spread);closed_spread=float(f.Spread.iloc[-1])
+        if not all(math.isfinite(x) for x in (bid,ask,spread,closed_spread)) or not 0<bid<=ask or abs(ask-bid-spread)>.001 or not 0<=spread<=max_spread or not 0<=closed_spread<=max_spread:
+            return None
+        age=(checked-end).total_seconds()
+        if not 0<=age<=120:
+            return None
+        return Snapshot(f,"Capital.com DEMO REST",epic,"MINUTE",closed_spread,
+            end.to_pydatetime(),age,True,"OK: VERIFIED_CLOSED_RANGE_M1; INDEPENDENT_FRESH_QUOTE; NO_OHLC_REPAIR",spread)
+    except (FeedError,ValueError,TypeError,KeyError,AttributeError,OverflowError):
+        return None
+
+
 def fetch_all_timeframes(client, epic: str, max_spread: float=2.0, count: int=250):
     """Fetch four broker TFs; re-check old corrupt history without bypassing QC.
 
@@ -247,6 +296,11 @@ def fetch_all_timeframes(client, epic: str, max_spread: float=2.0, count: int=25
                 # was corrupt, even though a fresh short re-read passed QC.
                 clean.reason += " RECHECK_CLEAN_TAIL=96_AFTER_CORRUPT_HISTORY"
                 snapshot = clean
+        if tf=="MINUTE" and not snapshot.good and corrupt_history:
+            recovered=recover_closed_m1(client,epic,max_spread)
+            if (recovered is not None and
+                    (snapshot.confirmed_utc is None or recovered.confirmed_utc>=snapshot.confirmed_utc)):
+                snapshot=recovered
         snapshots[tf] = snapshot
     # Retry a delayed hourly snapshot once, without relaxing MTF alignment.
     m1,h1=snapshots.get("MINUTE"),snapshots.get("HOUR")
