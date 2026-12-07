@@ -255,6 +255,18 @@ def recover_closed_m1(client, epic, max_spread, *, now=None):
         return None
 
 
+def _recoverable_price_parse_error(exc):
+    # Only explicit broker-price parsing failures. Network/auth/rate-limit
+    # errors must never trigger additional historical requests.
+    msg=str(exc)
+    return any(msg.startswith(prefix) for prefix in (
+        "Brak poprawnych świec z API Capital.com; odrzucono ",
+        "Duplikaty timestampów OHLC",
+        "Nieprawidlowe wyrownanie czasu swiec API do UTC",
+        "Nieprawidłowy rekord danych Capital:",
+    ))
+
+
 def fetch_all_timeframes(client, epic: str, max_spread: float=2.0, count: int=250):
     """Fetch four broker TFs; re-check old corrupt history without bypassing QC.
 
@@ -271,19 +283,28 @@ def fetch_all_timeframes(client, epic: str, max_spread: float=2.0, count: int=25
             snapshot = client.candles(epic, tf, count=count,
                                       max_spread=max_spread)
         except (FeedError, ValueError, TypeError) as exc:
+            if tf=="MINUTE" and isinstance(exc,FeedError) and _recoverable_price_parse_error(exc):
+                recovered=recover_closed_m1(client,epic,max_spread)
+                if recovered is not None:
+                    snapshots[tf]=recovered
+                    continue
             failures[tf] = str(exc)[:250]
             continue
         reason = str(getattr(snapshot, "reason", ""))
         corrupt_history = ("DANE_WADLIWE" in reason
                            or "odrzucono wadliwych rekordów" in reason)
+        recheck_failed=False
         if (count >= 100 and not snapshot.good and corrupt_history):
             # Exactly one additional read; don't hammer the provider on
             # spreads, stale prices, normal WAIT, network failures or 429s.
             try:
                 clean = client.candles(epic, tf, count=96,
                                        max_spread=max_spread)
-            except (FeedError, ValueError, TypeError):
+            except (FeedError, ValueError, TypeError) as exc:
                 clean = None
+                # A failed retry due to transport/auth/throttling must not
+                # provoke yet another broker call in this scan.
+                recheck_failed=not (isinstance(exc,FeedError) and _recoverable_price_parse_error(exc))
             if (clean is not None and clean.good
                     and clean.epic == snapshot.epic == epic
                     and clean.source == snapshot.source
@@ -296,7 +317,7 @@ def fetch_all_timeframes(client, epic: str, max_spread: float=2.0, count: int=25
                 # was corrupt, even though a fresh short re-read passed QC.
                 clean.reason += " RECHECK_CLEAN_TAIL=96_AFTER_CORRUPT_HISTORY"
                 snapshot = clean
-        if tf=="MINUTE" and not snapshot.good and corrupt_history:
+        if tf=="MINUTE" and not snapshot.good and corrupt_history and not recheck_failed:
             recovered=recover_closed_m1(client,epic,max_spread)
             if (recovered is not None and
                     (snapshot.confirmed_utc is None or recovered.confirmed_utc>=snapshot.confirmed_utc)):

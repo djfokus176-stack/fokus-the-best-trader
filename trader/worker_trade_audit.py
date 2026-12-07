@@ -30,6 +30,20 @@ def _safe_feed_issue(meta):
     summary=str(meta.get("last_scan_summary") or "")[:350]
     if " / DATA_STALE / " not in summary:
         if " / NO_FEED / " in summary:
+            # Whitelisted error categories, never upstream response text.
+            for code in (429,401,403,404,500,502,503,504):
+                if ("HTTP "+str(code)) in summary:
+                    return "NO_M1_HTTP_"+str(code)
+            if "Brak poprawnych świec" in summary:
+                return "NO_M1_ALL_BARS_REJECTED"
+            if "Duplikaty timestampów" in summary:
+                return "NO_M1_DUPLICATE_TIMESTAMPS"
+            if "wyrownanie czasu" in summary:
+                return "NO_M1_CLOCK_ALIGNMENT"
+            if "błąd połączenia" in summary:
+                return "NO_M1_CONNECTION"
+            if "JSON" in summary:
+                return "NO_M1_INVALID_JSON"
             return "NO_M1_FEED"
         return "NONE"
     reasons=(
