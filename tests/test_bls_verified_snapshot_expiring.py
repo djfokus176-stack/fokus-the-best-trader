@@ -59,12 +59,16 @@ def test_both_official_sources_403_use_only_short_lived_backup():
 
 
 def test_legacy_backup_expires_but_checked_manual_fallback_is_separate():
-    for at in [datetime(2026,11,30,15,tzinfo=timezone.utc),datetime(2026,12,1,14,tzinfo=timezone.utc)]:
-        checked=fetch_bls_schedule(get=reject,now=at)
-        assert checked.source=="BLS_VERIFIED_MANUAL_NOT_LIVE"
-        assert checked.expires_utc=="2026-12-07T14:22:20+00:00"
+    from trader.manual_bls_calendar import DEFAULT_CALENDAR_FILE
+    import json
+    doc=json.loads(DEFAULT_CALENDAR_FILE.read_text(encoding="utf-8"))
+    verified=datetime.fromisoformat(doc["verified_at_utc"])
+    expires=datetime.fromisoformat(doc["valid_until_utc"])
+    checked=fetch_bls_schedule(get=reject,now=verified+timedelta(minutes=1))
+    assert checked.source=="BLS_VERIFIED_MANUAL_NOT_LIVE"
+    assert checked.expires_utc==expires.isoformat()
     with pytest.raises(ValueError,match="BLS_MANUAL_VERIFICATION_EXPIRED"):
-        fetch_bls_schedule(get=reject,now=datetime(2026,12,7,14,22,20,tzinfo=timezone.utc))
+        fetch_bls_schedule(get=reject,now=expires)
 
 
 def test_no_backup_on_bls_500():

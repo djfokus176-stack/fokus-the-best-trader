@@ -32,7 +32,7 @@ def ok(url, body):
 
 
 def test_nov_dec_verified_backup_recovers_after_both_official_403():
-    now = dt("2026-11-30T14:30:00+00:00")
+    now = dt("2026-12-07T18:00:00+00:00")
     found = []
     def blocked(url, **kw):
         found.append(url)
@@ -41,7 +41,7 @@ def test_nov_dec_verified_backup_recovers_after_both_official_403():
     assert events.source == "BLS_VERIFIED_MANUAL_NOT_LIVE"
     assert len(events) >= 12
     assert found[0] == news_radar.BLS_ICS
-    assert any("11_sched_list.htm" in x for x in found)
+    assert any("12_sched_list.htm" in x for x in found)
     # The HTML fallback deliberately stops after the first rejected month.
     assert dt(events.expires_utc) > now
     assert any(x["wydarzenie"] == "Consumer Price Index for November 2026"
@@ -53,7 +53,7 @@ def test_nov_dec_verified_backup_recovers_after_both_official_403():
 
 
 def test_backup_expires_hard_and_never_opens_paper_after_expiry():
-    expired = dt("2026-12-07T14:22:21+00:00")
+    expired = dt("2026-12-14T17:37:13+00:00")
     with pytest.raises(ValueError, match="BLS_MANUAL_VERIFICATION_EXPIRED"):
         news_radar.fetch_bls_schedule(get=denied, now=expired)
     with pytest.raises(ValueError, match="BLS_MANUAL_VERIFICATION_EXPIRED"):
