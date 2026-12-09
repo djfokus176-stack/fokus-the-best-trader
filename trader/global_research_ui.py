@@ -1,8 +1,9 @@
 """Owner-only audit; no order calls or checkpoint writes."""
 import json
+from datetime import datetime,timezone
 import pandas as pd
 import streamlit as st
-from .global_research import canonical_closed,ranking,day_report,walkforward_sniper
+from .global_research import canonical_closed,ranking,day_report,walkforward_sniper,stamp
 
 def render_global_research(payload):
     with st.expander("GLOBAL AI PRO MAX 90 — audyt, ranking i SNIPER",expanded=False):
@@ -23,7 +24,9 @@ def render_global_research(payload):
         news=payload.get("global_news_v1") or {}
         st.markdown("#### NEWS INTELLIGENCE — oficjalne nagłówki")
         st.caption("Stan: "+str(news.get("status","NOT_STARTED"))+" | ostatnie pobranie UTC: "+str(news.get("news_read_utc","BRAK")))
-        if news.get("headlines"):st.dataframe(pd.DataFrame(news["headlines"]),hide_index=True,width="stretch")
-        else:st.info("Brak aktualnych zweryfikowanych nagłówków.")
+        read=stamp(news.get("news_read_utc")); now=datetime.now(timezone.utc)
+        fresh=read is not None and 0<=(now-read).total_seconds()<=1800 and news.get("status")=="FRESH_HEADLINES"
+        if fresh and news.get("headlines"):st.dataframe(pd.DataFrame(news["headlines"]),hide_index=True,width="stretch")
+        else:st.info("Brak aktualnych zweryfikowanych nagłówków lub zapis przekroczył 30 minut.")
         if news.get("reports"):st.dataframe(pd.DataFrame(news["reports"]),hide_index=True,width="stretch")
         st.caption("Klasyfikacja regułowa nagłówków, nie analiza pełnych artykułów ani przewidywanie kierunku. Raporty tylko z faktycznie wykonanych skanów, maksymalnie 63 zachowane.")

@@ -44,5 +44,7 @@ def test_news_schedule_dedup_and_no_direction_invented():
     assert state["headlines"][0]["direction"]=="UNKNOWN"
     assert len(advance_news(state,feed,now=now+timedelta(minutes=1))["reports"])==1
     stale=advance_news(state,feed,now=now+timedelta(hours=1))
-    assert not stale["headlines"] and len(stale["reports"])==1
+    assert not stale["headlines"] and len(stale["reports"])==2
+    assert stale["reports"][-1]["slot_pl"]=="2026-12-09T15:25"
+    assert stale["reports"][-1]["status"]=="NO_VERIFIED_HEADLINES"
     assert stale["status"]=="NO_VERIFIED_HEADLINES"

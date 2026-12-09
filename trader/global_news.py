@@ -36,7 +36,8 @@ def advance_news(previous,feed,*,now=None):
     old=previous if isinstance(previous,dict) else {}
     read=_stamp(feed.get("last_fetch_utc"))
     fresh=read is not None and 0<=(at-read).total_seconds()<=1800 and feed.get("status") in ("OK","PARTIAL")
-    headlines=[classify(x) for x in verified_recent_headlines(feed.get("headlines"),now=at,limit=20)] if fresh else []
+    headlines=[classify(x) for x in verified_recent_headlines(feed.get("headlines"),now=at,limit=20)
+               if _stamp(x["published_utc"]) is not None and _stamp(x["published_utc"])<=at] if fresh else []
     # Keep one immutable record per observed scheduled slot. No historical
     # claims when worker missed a slot; late reports clearly show real time.
     history=list(old.get("reports") or [])
