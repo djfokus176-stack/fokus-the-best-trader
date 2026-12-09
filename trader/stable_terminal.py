@@ -19,6 +19,7 @@ from .paper_display import annotate_paper_history
 from .paper_method_labels import method_attribution
 from .cloud_ws_prices import assess_streaming_candle
 from .signal_view import signal_view
+from .live_chart_speed import quote_timing,archive_due,refresh_signal_cache
 
 PL=ZoneInfo("Europe/Warsaw")
 SOURCE="Capital.com DEMO REST"
@@ -63,7 +64,7 @@ def _report_error(label, exc):
     st.warning(label+" — "+type(exc).__name__+". Nie pokazuję danych jako aktualnych.")
 
 
-def _price_panel(url,key):
+def _price_panel(url,key,refresh_seconds=2):
     try:
         record=RemoteCheckpoint(url,key,timeout=5).fetch_live_quote("US500")
         q=assess_quote_snapshot(record)
@@ -72,7 +73,13 @@ def _price_panel(url,key):
             a.metric("US500 MID",f'{q["mid"]:.2f}')
             b.metric("BID / ASK",f'{q["bid"]:.2f} / {q["ask"]:.2f}')
             c.metric("Spread",f'{q["spread"]:.2f} pkt')
-            st.caption("Świeży odczyt brokera przez worker; odświeżanie co 5 sekund.")
+            st.caption("Świeży odczyt brokera przez worker; cel odświeżania panelu: "+str(refresh_seconds)+" s.")
+            timing=quote_timing(record)
+            def fmt(v):
+                return f"{v:.2f} s" if v is not None else "BRAK"
+            st.caption("Wiek ceny brokera: "+fmt(timing["vendor_age_seconds"])+
+                       " | wiek od odbioru przez worker: "+fmt(timing["received_age_seconds"])+
+                       " | broker → worker (zegary): "+fmt(timing["vendor_to_worker_seconds"]))
         else:
             st.warning("Brak aktualnej ceny — "+str(q.get("broker_status","UNKNOWN"))+
                        " | wiek zapisu: "+str(q.get("age_seconds"))+" s | timestamp brokera: "+str(q.get("broker_update_utc")))
@@ -88,8 +95,9 @@ TF_CHOICES={"MINUTE":"M1","MINUTE_5":"M5","MINUTE_15":"M15","HOUR":"H1"}
 TF_MINUTES={"MINUTE":1,"MINUTE_5":5,"MINUTE_15":15,"HOUR":60}
 
 
-def build_live_chart(frame, payload, record, tf, *, now=None, follow=True):
+def build_live_chart(frame, payload, record, tf, *, now=None, follow=True, price_line="MID"):
     """Chart-only. All traces use one timezone; partial bars never enter history."""
+    if price_line not in ("MID","BID","ASK"):raise ValueError("Invalid price line")
     frame=verified_bars(frame)
     at=pd.Timestamp.now(tz="UTC") if now is None else pd.Timestamp(now)
     if at.tzinfo is None:
@@ -115,7 +123,7 @@ def build_live_chart(frame, payload, record, tf, *, now=None, follow=True):
         return v.tz_convert(zone).tz_localize(None).to_pydatetime()
     fig=go.Figure(go.Candlestick(x=list(frame.index),
         open=frame.Open,high=frame.High,low=frame.Low,close=frame.Close,
-        name="Zamknięte OHLC",increasing_line_color="#26a77b",decreasing_line_color="#ef5350"))
+        name="Zamknięte OHLC (MID)",increasing_line_color="#26a77b",decreasing_line_color="#ef5350"))
     segment=(frame.index.to_series().diff()!=step).cumsum()
     for period,color in ((9,"#f5ba40"),(21,"#45bdf0"),(50,"#ae8bff")):
         ema=frame.Close.groupby(segment).transform(lambda x:x.ewm(span=period,adjust=False,min_periods=period).mean())
@@ -149,12 +157,12 @@ def build_live_chart(frame, payload, record, tf, *, now=None, follow=True):
         if record:
             q=assess_quote_snapshot(record,now=at)
             if q["fresh"]:
-                quote=q["mid"]
+                quote=q[price_line.lower()]
     except (ValueError,TypeError,KeyError,OverflowError):
         pass
     if quote is not None:
         fig.add_hline(y=quote,line_dash="dot",line_color="#f5ba40",
-                      annotation_text="MID "+format(quote,".2f"))
+                      annotation_text=price_line+" "+format(quote,".2f"))
     for trace in fig.data:
         if trace.x is not None:
             trace.x=[wall(t) for t in trace.x]
@@ -219,26 +227,27 @@ def _render_signal(payload,record):
     st.caption("Wyłącznie analiza i symulacja. Brak potwierdzonej rentowności; nie jest to polecenie transakcji.")
 
 
-@st.fragment(run_every="5s")
-def _live_chart_panel(url,key,tf,count,follow):
-    # Single quote read for both price and chart; closed OHLC and checkpoint
-    # only every 30 seconds. Last verified cache survives temporary failures.
-    record=_price_panel(url,key)
+def _live_chart_body(url,key,tf,count,follow,price_line,refresh_seconds):
+    # Fast quote read is separate from infrequent archive + full ledger reads.
+    # No broker calls or writes from the authenticated browser.
+    record=_price_panel(url,key,refresh_seconds)
     cache_key="stable_chart_cache_"+tf+"_"+str(count)
     cached=st.session_state.get(cache_key,{})
     clock=monotonic()
-    if clock-cached.get("attempt",-1e9)>=30:
+    remote=RemoteCheckpoint(url,key,timeout=5)
+    cached=refresh_signal_cache(cached,clock,remote)
+    if archive_due(cached,clock,TF_MINUTES[tf],pd.Timestamp.now(tz="UTC")):
         cached={**cached,"attempt":clock,"error":None}
         try:
-            remote=RemoteCheckpoint(url,key,timeout=8)
-            cached["frame"]=verified_bars(remote.fetch_candles("US500",tf,limit=count))
+            frame=verified_bars(remote.fetch_candles("US500",tf,limit=count))
+            if "frame" in cached and frame.index[-1]<cached["frame"].index[-1]:
+                raise ValueError("Archive regressed")
+            cached["frame"]=frame
         except Exception as exc:
             cached["error"]=type(exc).__name__
-        try:
-            _,cached["payload"]=RemoteCheckpoint(url,key,timeout=8).fetch()
-        except Exception:
-            cached["payload"]={}
-        st.session_state[cache_key]=cached
+    st.session_state[cache_key]=cached
+    if cached.get("signal_error"):
+        st.warning("Brak bieżącego zapisu sygnału — "+cached["signal_error"])
     try:
         _render_signal(cached.get("payload",{}),record)
     except Exception as exc:
@@ -249,13 +258,29 @@ def _live_chart_panel(url,key,tf,count,follow):
         st.info("Brak zweryfikowanych świec dla "+TF_CHOICES[tf])
         return
     try:
-        fig,info=build_live_chart(cached["frame"],cached.get("payload",{}),record,tf,follow=follow)
-        st.plotly_chart(fig,width="stretch",key="stable_live_chart_"+tf+"_"+str(count)+"_"+str(follow))
+        fig,info=build_live_chart(cached["frame"],cached.get("payload",{}),record,tf,follow=follow,price_line=price_line)
+        st.plotly_chart(fig,width="stretch",key="stable_live_chart_"+tf+"_"+str(count)+"_"+str(follow)+"_"+price_line)
         age=(pd.Timestamp.now(tz="UTC")-info["last"]).total_seconds()/60
         st.caption("Ostatnia zamknięta: "+info["last"].tz_convert(PL).strftime("%d.%m %H:%M")+" PL | "+f"{age:.1f} min temu. Brakujące przedziały: {info['missing']}.")
-        st.caption("Bieżąca świeca: "+("widoczna, niezamknięta; nie używana w strategiach" if info["partial"] else "niedostępna — "+info["preview_reason"])+" | cena odświeżana co 5 s; archiwum co 30 s.")
+        st.caption("Bieżąca świeca: "+("widoczna, niezamknięta; nie używana w strategiach" if info["partial"] else "niedostępna — "+info["preview_reason"])+" | cel panelu "+str(refresh_seconds)+" s; kontrola zapisu sygnału co ~3 s; archiwum 5–30 s.")
+        st.caption("Linia "+price_line+" to aktualne kwotowanie. Historia MID nie jest przeliczana na fikcyjny BID/ASK.")
     except Exception as exc:
         _report_error("Wykres niedostępny",exc)
+
+
+@st.fragment(run_every="1s")
+def _live_chart_ultra(url,key,tf,count,follow,price_line):
+    _live_chart_body(url,key,tf,count,follow,price_line,1)
+
+
+@st.fragment(run_every="2s")
+def _live_chart_fast(url,key,tf,count,follow,price_line):
+    _live_chart_body(url,key,tf,count,follow,price_line,2)
+
+
+@st.fragment(run_every="5s")
+def _live_chart_panel(url,key,tf,count,follow,price_line="MID"):
+    _live_chart_body(url,key,tf,count,follow,price_line,5)
 
 
 @st.fragment(run_every="30s")
@@ -369,6 +394,10 @@ def render_stable_terminal(secret):
     choice=a.selectbox("Interwał wykresu",list(opts),key="stable_tf")
     count=b.select_slider("Liczba świec",options=[65,90,180,300],value=180,key="stable_count")
     follow=st.checkbox("Śledź najnowszą cenę (automatyczna oś)",value=True,key="stable_follow_live")
-    _live_chart_panel(url,key,opts[choice],count,follow)
+    speed=st.selectbox("ULTRA FAST — tempo panelu",["FAST 2 s","ULTRA 1 s","ECO 5 s"],key="stable_live_speed")
+    price_line=st.radio("Linia ceny LIVE",["MID","BID","ASK"],horizontal=True,key="stable_price_line")
+    st.caption("ULTRA to częstszy odczyt z bazy, nie szybsza analiza strategii ani gwarancja nowych ticków. ECO ogranicza obciążenie.")
+    panel={"FAST 2 s":_live_chart_fast,"ULTRA 1 s":_live_chart_ultra,"ECO 5 s":_live_chart_panel}[speed]
+    panel(url,key,opts[choice],count,follow,price_line)
     _dashboard(url,key,opts[choice],count)
     st.caption("Worker działa niezależnie od przeglądarki. Tryb STABILNY nie zmienia jego strategii, limitów ani zapisów.")
