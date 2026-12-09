@@ -214,6 +214,14 @@ def read_only_archive_counts(payload, *, now=None):
             result["lab_closed"]=sum(len(v["closed"]) for v in verified if isinstance(v.get("closed"),list))
             result["lab_active"]=sum(bool(v.get("active")) for v in verified)
             result["lab_pending"]=sum(bool(v.get("pending")) for v in verified)
+            # Counts are safe for public logs, private P&L stays in owner UI.
+            capacity=lab.get("capacity") or {}
+            maximum=_int(capacity.get("max"))
+            reserved=result["lab_closed"]+result["lab_active"]+result["lab_pending"]
+            result["lab_capacity_max"]=maximum if maximum is not None else "UNKNOWN"
+            result["lab_capacity_remaining"]=max(0,maximum-reserved) if maximum is not None else "UNKNOWN"
+            result["lab_capacity_stop"]=("YES" if maximum is not None and reserved>=maximum else
+                "NO" if maximum is not None else "UNKNOWN")
         else:
             result["lab_lanes"]="UNKNOWN"
     else:
