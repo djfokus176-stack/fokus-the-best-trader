@@ -76,6 +76,19 @@ class RemoteCheckpoint:
                 " (sprawdź tabelę, RLS, Secret Key; bez logowania odpowiedzi)")
         return rsp
 
+    def fetch_version(self):
+        """Cheap read-only checkpoint revision probe, never the full ledger."""
+        rsp=self._call("GET","fokus_paper_checkpoint",
+            params={"id":"eq.main","select":"version"})
+        try:
+            rows=rsp.json()
+            if not isinstance(rows,list) or len(rows)!=1:raise ValueError()
+            version=rows[0]["version"]
+            if type(version) is not int or version<0:raise ValueError()
+        except (ValueError,TypeError,KeyError,IndexError):
+            raise RemoteError("Invalid checkpoint version probe") from None
+        return version
+
     def fetch(self):
         rsp=self._call("GET","fokus_paper_checkpoint",
             params={"id":"eq.main","select":"version,payload"},)

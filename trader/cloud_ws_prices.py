@@ -34,7 +34,15 @@ RESOLUTIONS = {"M1":60,"M2":120,"M5":300,"M15":900,"H1":3600}
 BROKER_RES = {"MINUTE":"M1","MINUTE_5":"M5",
               "MINUTE_15":"M15","HOUR":"H1"}
 WS_PING_SECONDS = 240
-WRITE_SECONDS = 5.0
+WRITE_SECONDS = 2.0
+
+def ws_write_interval(value=None):
+    """Bounded cache publication interval; no additional Capital REST calls."""
+    try:
+        n=float(os.getenv("FOKUS_WS_WRITE_SECONDS",str(WRITE_SECONDS)) if value is None else value)
+        return n if isfinite(n) and 1<=n<=5 else WRITE_SECONDS
+    except (TypeError,ValueError,OverflowError):
+        return WRITE_SECONDS
 # If the server keeps a socket open but sends no quotes, reconnect to refresh
 # subscriptions. Never extend the quoted price's freshness in the UI.
 WS_QUOTE_IDLE_RECONNECT_SECONDS = 45.0
@@ -260,7 +268,7 @@ def assess_streaming_candle(record,choice,*,now=None,last_closed_utc=None):
 class CloudWSQuotePump:
     """Dedicated thread; WS quotes -> one existing private Supabase row."""
 
-    def __init__(self,scanner,remote,epic="US500",*,factory=None,clock=time.monotonic):
+    def __init__(self,scanner,remote,epic="US500",*,factory=None,clock=time.monotonic,write_seconds=None):
         if epic!="US500" or getattr(scanner,"environment",None)!="DEMO":
             raise ValueError("WS viewer supports DEMO US500 only")
         self.scanner=scanner
@@ -273,12 +281,14 @@ class CloudWSQuotePump:
         self._thread=None
         self._lock=Lock()
         self._conn=None
-        self._last_write=0.0
+        self._last_write=float("-inf")
+        self._last_record=None
+        self.write_seconds=ws_write_interval(write_seconds)
         self._state={
             "mode":"CAPITAL_WS_STREAMING","status":"WS_STARTING",
             "attempts":0,"last_attempt_utc":None,
             "last_write_utc":None,"last_fresh_utc":None,
-            "trade_permission":"WAIT"}
+            "trade_permission":"WAIT","write_interval_seconds":self.write_seconds}
 
     @staticmethod
     def _connect():
@@ -360,12 +370,13 @@ class CloudWSQuotePump:
 
     def flush(self,*,now=None,force=False):
         moment=self.clock()
-        if not force and moment-self._last_write<WRITE_SECONDS:
+        if not force and moment-self._last_write<self.write_seconds:
             return False
         record=self.observed.build_record(now=now)
-        if record is None:
+        if record is None or record==self._last_record:
             return False
         self.remote.upsert_live_quote(record)
+        self._last_record=record
         self._last_write=moment
         self._mark("WS_QUOTE_SAVED",wrote=True,fresh=True)
         return True
