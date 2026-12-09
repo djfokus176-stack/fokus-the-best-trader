@@ -350,10 +350,15 @@ def _dashboard(url,key,tf,count):
             render_strategy_lab(payload,remote)
         except Exception as exc:
             _report_error("Strategy Lab niedostępny",exc)
+        try:
+            from .global_research_ui import render_global_research
+            render_global_research(payload)
+        except Exception as exc:
+            _report_error("Global research niedostępny",exc)
 
 
 def render_stable_terminal(secret):
-    st.title("FOKU$ THE BEST TRADER — STABILNY")
+    st.title("FOKU$ THE BEST TRADER — GLOBAL AI PRO MAX 90")
     st.caption("Lekki terminal chmurowy • PAPER • tylko odczyt. Pełny panel w menu bocznym.")
     url,key=secret("FOKUS_SUPABASE_URL"),secret("FOKUS_SUPABASE_SECRET_KEY")
     if not url or not key:
