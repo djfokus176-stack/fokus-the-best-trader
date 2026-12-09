@@ -20,7 +20,7 @@ import time
 
 import requests
 
-from .market import CapitalReadOnly, FeedError
+from .market import CapitalReadOnly, FeedError, RestCooldown
 from .cloud_scalp_quotes import Quote5sSampler
 from .remote_checkpoint import RemoteCheckpoint
 
@@ -40,6 +40,7 @@ class BorrowedDemoQuoteClient(CapitalReadOnly):
         self.environment = "DEMO"
         self.base_url = scanner.base_url
         self.session = requests.Session()
+        self._rest_gate = getattr(scanner,"_rest_gate",None) or RestCooldown()
 
     def headers(self):
         parent = self._scanner

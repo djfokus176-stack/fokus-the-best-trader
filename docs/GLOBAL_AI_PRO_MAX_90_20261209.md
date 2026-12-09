@@ -12,3 +12,6 @@ Owner specification dated 2026-12-09, 17 sections. Backup branch backup/pre-glob
 
 ## Remaining requirements
 Market brain across multiple instruments, 15 independently validated AI modules, ML models, full historical/backtest/walk-forward/Monte Carlo pipeline and calibrated horizons, additional news sources and source coverage, long-term strategies, full risk/portfolio sizing, persistent archive and model version registry, full common exports all lanes, scheduled daily/weekly research reports and deployment verification. No 70/80/90% performance promise. No actual historical strategy performance from synthetic tests.
+
+## New live fault and protection
+Watchdog 2026-12-09 19:51 UTC: HTTP 429, fault streak 19, AUTO 180, LAB 192, 8 free slots. Shared local REST cooldown (90s minimum, honors Retry-After, backs off to 600s minimum policy on repeated 429) prevents requests from scanner and borrowed quote adapter during cooldown. It cannot coordinate separate trading apps or certify broker recovery. No database capacity lift in this PR.
