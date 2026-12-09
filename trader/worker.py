@@ -353,6 +353,7 @@ def remote_scan_once(remote,client,epic,tf,strategy,max_spread, *,
                  "NO_NEW_M15" if wave_state else "NOT_YET_OBSERVED")
     # Selection uses outcomes completed PRIOR to the current decision.
     previous_shadow_report=shadow_scorecard(shadow_state)
+    global_news_before=payload.get("global_news_v1") or {}
     news_feed=dict(payload.get("news_radar") or {})
     macro_watch=dict(payload.get("macro_watch") or {})
     utc=datetime.now(timezone.utc)
@@ -728,6 +729,11 @@ def remote_scan_once(remote,client,epic,tf,strategy,max_spread, *,
             payload["candidate_feed"]=candidates[-120:]
         payload["news_radar"]=news_feed
         payload["macro_watch"]=macro_watch
+        try:
+            from .global_news import advance_news
+            payload["global_news_v1"]=advance_news(global_news_before,news_feed,now=datetime.now(timezone.utc))
+        except (ValueError,TypeError,KeyError,OverflowError,RuntimeError) as exc:
+            payload["global_news_v1"]={**global_news_before,"status":"ERROR_"+type(exc).__name__}
         if isinstance(forecast_state,dict):
             payload["forecast_research"]=forecast_state
         if isinstance(vote_audit,dict):

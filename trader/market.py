@@ -326,6 +326,47 @@ def evaluate_snapshot(raw: pd.DataFrame, epic: str, resolution: str,
     return Snapshot(confirmed, source, epic, resolution,
                     spread, confirmed_time, age, reason.startswith('OK:'), reason, quote_spread)
 
+class RestCooldown:
+    """Shared process-local Capital REST cooldown. No retries or sleeping.
+
+    Respect HTTP Retry-After, back off on repeated 429, leave WebSocket
+    streaming untouched. This cannot coordinate other independent apps.
+    """
+    def __init__(self,clock=time.monotonic):
+        self.clock=clock
+        self.lock=RLock()
+        self.until=0.
+        self.last_limit=None
+        self.streak=0
+
+    def check(self):
+        with self.lock:
+            left=self.until-self.clock()
+            if left>0:
+                raise FeedError("Capital.com HTTP 429 LOCAL_COOLDOWN")
+
+    def record(self,response):
+        if getattr(response,"status_code",None)!=429:return
+        from email.utils import parsedate_to_datetime
+        import math
+        header=(getattr(response,"headers",None) or {}).get("Retry-After")
+        delay=0.
+        if header is not None:
+            try:delay=float(header)
+            except (ValueError,TypeError):
+                try:
+                    t=parsedate_to_datetime(str(header))
+                    if t.tzinfo is not None:delay=(t-datetime.now(timezone.utc)).total_seconds()
+                except (ValueError,TypeError,OverflowError):pass
+        if not math.isfinite(delay) or delay<0:delay=0.
+        with self.lock:
+            now=self.clock()
+            self.streak=1 if self.last_limit is None or now-self.last_limit>900 else min(5,self.streak+1)
+            self.last_limit=now
+            cooldown=max(delay,min(600.,90.*2**(self.streak-1)))
+            self.until=max(self.until,now+cooldown)
+
+
 class CapitalReadOnly:
     def __init__(self, api_key: str, identifier: str, password: str, environment: str = 'DEMO'):
         if not (api_key and identifier and password):
@@ -339,6 +380,16 @@ class CapitalReadOnly:
         self.cst = self.token = None
         self.session_started = 0
         self._auth_lock = RLock()
+        self._rest_gate = RestCooldown()
+
+    def _rest_call(self,method,*args,**kwargs):
+        gate=getattr(self,"_rest_gate",None)
+        if gate is None:
+            gate=self._rest_gate=RestCooldown()
+        gate.check()
+        response=getattr(self.session,method)(*args,**kwargs)
+        gate.record(response)
+        return response
 
     def headers(self):
         # Protect CST/token replacement from the concurrent READ-ONLY quote
@@ -347,7 +398,7 @@ class CapitalReadOnly:
             if not self.cst or time.time() - self.session_started >= 480:
                 # POST /session is authentication only, NEVER an order.
                 try:
-                    r = self.session.post(f'{self.base_url}/api/v1/session',
+                    r = self._rest_call('post',f'{self.base_url}/api/v1/session',
                         headers={'X-CAP-API-KEY':self.api_key,
                                  'Content-Type':'application/json'},
                         json={'identifier':self.identifier, 'password':self.password,
@@ -388,7 +439,7 @@ class CapitalReadOnly:
         if not epic.replace('_','').isalnum():
             raise FeedError('Niepoprawny EPIC')
         try:
-            r = self.session.get(f'{self.base_url}/api/v1/prices/{epic}',
+            r = self._rest_call('get',f'{self.base_url}/api/v1/prices/{epic}',
                 params={'resolution':resolution, 'max':min(int(count), 1000)},
                 headers=self.headers(), timeout=12)
             r.raise_for_status()
@@ -428,7 +479,7 @@ class CapitalReadOnly:
         if not 1 <= count <= 1000 or (end-start) > pd.Timedelta(seconds=1000*seconds):
             raise FeedError("Przekroczony limit pojedynczego zakresu historii.")
         try:
-            rsp = self.session.get(
+            rsp = self._rest_call('get',
                 f"{self.base_url}/api/v1/prices/{epic}",
                 params={"resolution": resolution, "max": count,
                         "from": start.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -466,7 +517,7 @@ class CapitalReadOnly:
         if resolution not in PERIOD or not epic.replace('_','').isalnum():
             raise FeedError('Niepoprawny EPIC lub interwał diagnostyki')
         try:
-            r=self.session.get(f'{self.base_url}/api/v1/prices/{epic}',
+            r=self._rest_call('get',f'{self.base_url}/api/v1/prices/{epic}',
                 params={'resolution':resolution,'max':min(20,max(4,int(count)))},
                 headers=self.headers(), timeout=12)
             r.raise_for_status()
@@ -491,7 +542,7 @@ class CapitalReadOnly:
         if resolution not in PERIOD or not epic.replace('_','').isalnum():
             raise FeedError('Niepoprawny EPIC lub interwał diagnostyki')
         try:
-            r=self.session.get(f'{self.base_url}/api/v1/prices/{epic}',
+            r=self._rest_call('get',f'{self.base_url}/api/v1/prices/{epic}',
                 params={'resolution':resolution,'max':min(20,max(4,int(count)))},
                 headers=self.headers(), timeout=12)
             r.raise_for_status()
@@ -528,7 +579,7 @@ class CapitalReadOnly:
         if resolution not in PERIOD or not epic.replace('_','').isalnum():
             raise FeedError('Niepoprawny interwał/instrument diagnostyki')
         try:
-            r=self.session.get(f'{self.base_url}/api/v1/prices/{epic}',
+            r=self._rest_call('get',f'{self.base_url}/api/v1/prices/{epic}',
                 params={'resolution':resolution,'max':min(20,max(4,int(count)))},
                 headers=self.headers(),timeout=12)
             r.raise_for_status()
@@ -547,7 +598,7 @@ class CapitalReadOnly:
         if resolution not in PERIOD or not epic.replace('_','').isalnum():
             raise FeedError('Niepoprawny EPIC lub interwał świecy w trakcie')
         try:
-            r=self.session.get(f'{self.base_url}/api/v1/prices/{epic}',
+            r=self._rest_call('get',f'{self.base_url}/api/v1/prices/{epic}',
                 params={'resolution':resolution,'max':2},
                 headers=self.headers(),timeout=8)
             r.raise_for_status()
@@ -601,7 +652,7 @@ class CapitalReadOnly:
         if not epic.replace('_','').isalnum():
             raise FeedError('Niepoprawny EPIC')
         try:
-            r=self.session.get(f'{self.base_url}/api/v1/markets',
+            r=self._rest_call('get',f'{self.base_url}/api/v1/markets',
                 params={'epics':epic},headers=self.headers(),timeout=8)
             r.raise_for_status()
             data=r.json()
@@ -627,7 +678,7 @@ class CapitalReadOnly:
         if not epic.replace('_','').isalnum():
             raise FeedError('Niepoprawny EPIC')
         try:
-            r = self.session.get(f'{self.base_url}/api/v1/markets/{epic}',
+            r = self._rest_call('get',f'{self.base_url}/api/v1/markets/{epic}',
                 headers=self.headers(),timeout=12)
             r.raise_for_status()
             payload = r.json()
@@ -645,7 +696,7 @@ class CapitalReadOnly:
     def search_markets(self, term='US500'):
         """Find the actual EPIC in the selected account (READ-ONLY GET)."""
         try:
-            r = self.session.get(f'{self.base_url}/api/v1/markets',
+            r = self._rest_call('get',f'{self.base_url}/api/v1/markets',
                 params={'searchTerm':str(term).strip()[:60]},headers=self.headers(),timeout=12)
             r.raise_for_status()
             markets = r.json().get('markets',[])
