@@ -4,7 +4,7 @@ import json
 import pandas as pd
 import streamlit as st
 from .strategy_lab_registry import BY_ID
-from .strategy_lab_paper import scorecard
+from .strategy_lab_paper import scorecard, lab_capacity
 from .strategy_lab_rules import OHLC_IDS,EXTERNAL_IDS
 from .strategy_lab_control import read_control,save_control
 
@@ -53,8 +53,21 @@ def render_strategy_lab(payload,remote=None):
                    " | kwotowanie: "+str(state.get("quote_status","BRAK")))
         if state.get("scan_status"):st.caption("Ostatni stan skanera: "+str(state["scan_status"]))
         if not state.get("lanes"):st.info("Brak zapisów nowego workera. Nie ma jeszcze wyników forward.")
-        cap=state.get("capacity") or {}
-        if cap:st.caption("Limit rejestru: "+str(cap.get("reserved",0))+"/"+str(cap.get("max",200))+" pozycji łącznie. Przy zapełnieniu nowe wejścia są blokowane, nie kasujemy transakcji.")
+        if state.get("lanes"):
+            cap=lab_capacity(state)
+            st.caption("Limit rejestru: "+str(cap["reserved"])+"/"+str(cap["max"])+" | wolne miejsca: "+str(cap["remaining"]))
+            if cap["remaining"]==0:
+                st.error("LAB: ARCHIVE_CAPACITY_STOP — brak miejsca na nowe pozycje. Historia pozostaje zachowana.")
+            elif cap["remaining"]<=20:
+                st.warning("LAB: zbliża się limit archiwum. Potrzebny oddzielny trwały rejestr, nie kasowanie historii.")
+            if not cap["admission"]:
+                st.caption("Nowe wejścia nie są obecnie dopuszczane przez kontrolę pojemności lub stan workera.")
+            scores=scorecard(state)
+            a,b,c=st.columns(3)
+            a.metric("LAB dzisiaj (PL)",f'{sum(x["today_net"] for x in scores):+.2f} pkt')
+            b.metric("LAB ostatnie 7 dni",f'{sum(x["7d_net"] for x in scores):+.2f} pkt')
+            c.metric("LAB cała zachowana historia",f'{sum(x["net"] for x in scores):+.2f} pkt',f'{sum(x["n"] for x in scores)} zamknięć')
+            st.caption("Suma niezależnych symulacji, nie wynik jednego wspólnego portfela. Nie obejmuje otwartych pozycji ani AUTO.")
         events=state.get("voice") or []
         voice=st.checkbox("Lektor PL — automatyczne odtwarzanie zapisanych zdarzeń",value=False,key="lab_voice_on")
         if events:

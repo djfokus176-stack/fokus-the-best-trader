@@ -158,6 +158,36 @@ def _daily_loss(lane,at):
         run+=value;peak=max(peak,run);dd=max(dd,peak-run)
     return dd
 
+def lab_capacity(state):
+    """Count all retained positions including reserved slots, without eviction."""
+    lanes=(state or {}).get("lanes") or {}
+    reserved=sum(len(v.get("closed") or [])+int(bool(v.get("active")))+int(bool(v.get("pending")))
+                 for v in lanes.values())
+    cap=(state or {}).get("capacity") or {}
+    return {"reserved":reserved,"max":MAX_TRADES,
+            "remaining":max(0,MAX_TRADES-reserved),
+            "admission":bool(cap.get("admission",False)) and reserved<MAX_TRADES}
+
+
+def _observe_busy_bar(lane,sid,frames,book):
+    """Consume current condition/event while busy; never open a second slot.
+
+    Missing or skipped data cannot be interpreted as a fresh condition edge.
+    """
+    d=frames.get(TF[sid])
+    if d is None:
+        lane["condition"]="DATA_MISSING"
+        return
+    bar=d.index[-1].isoformat()
+    if lane.get("bar")==bar:return
+    action,_,event=evaluate(sid,d,context=book,mtf=frames)
+    lane.update(bar=bar,condition=action)
+    if event is not None and action in ("LONG","SHORT"):
+        consumed=dict(lane.get("last_event") or {})
+        consumed[action]=event
+        lane["last_event"]=consumed
+
+
 def advance_lab(state,snapshots,record,blockers,*,now=None,history=None,
                 enabled=True,disabled=(),tick=.1,slip=.25,commission=0.,admit=True):
     at=_stamp(now if now is not None else datetime.now(timezone.utc))
@@ -179,7 +209,7 @@ def advance_lab(state,snapshots,record,blockers,*,now=None,history=None,
         data["session_book"]=session_book(old.get("session_book"),m1,m1.index[-1],history)
     book=data.get("session_book") or {}
     previous=old.get("lanes") or {}
-    reserved=sum(len(v.get("closed") or [])+int(bool(v.get("active") or v.get("pending"))) for v in previous.values())
+    reserved=lab_capacity(old)["reserved"]
     for sid in BY_ID:
         prior=previous.get(sid) or {}
         lane={**prior,"closed":list(prior.get("closed") or [])}
@@ -189,6 +219,7 @@ def advance_lab(state,snapshots,record,blockers,*,now=None,history=None,
             continue
         active=lane.get("active"); pending=lane.get("pending")
         if active:
+            _observe_busy_bar(lane,sid,frames,book)
             if q:
                 updated,closed=settle_position(active,q)
                 lane["active"]=updated
@@ -201,6 +232,7 @@ def advance_lab(state,snapshots,record,blockers,*,now=None,history=None,
             continue
         on=enabled and sid not in disabled
         if pending:
+            _observe_busy_bar(lane,sid,frames,book)
             age=(at-_stamp(pending["detected_utc"])).total_seconds()
             if not on or age>180 or gates:
                 lane["pending"]=None
@@ -222,10 +254,12 @@ def advance_lab(state,snapshots,record,blockers,*,now=None,history=None,
             else:_log(data,lane,sid,"PENDING_WAIT_NEXT_QUOTE",at)
             continue
         if not on:
+            _observe_busy_bar(lane,sid,frames,book)
             lane["reason"]="DISABLED"
             continue
         tf=TF[sid];d=frames.get(tf)
         if d is None:
+            lane["condition"]="DATA_MISSING"
             _log(data,lane,sid,missing.get(tf,"DATA_MISSING"),at);continue
         bar=d.index[-1].isoformat()
         if lane.get("bar")==bar:continue
@@ -234,6 +268,10 @@ def advance_lab(state,snapshots,record,blockers,*,now=None,history=None,
         lane["last_features"]={k:round(float(last[k]),5) for k in ("Open","High","Low","Close","ATR","B","E9","E21","E50","ADX","RSI","HH10","LL10","HH20","LL20") if isfinite(float(last[k]))}
         lane["last_features"].update(UP=bool(last.UP),DOWN=bool(last.DOWN))
         prior_action=lane.get("condition")
+        previous_bar=_stamp(lane.get("bar"))
+        if previous_bar is not None and previous_bar!=d.index[-2]:
+            # A gap in observation is not a known false-to-true edge.
+            prior_action="DATA_MISSING"
         if prior_action is None and sid not in EXPLICIT_EVENTS and event is None and len(d)>250:
             prior_action=evaluate(sid,d.iloc[:-1],context=book,mtf=frames)[0]
         lane["condition"]=action
@@ -265,7 +303,9 @@ def advance_lab(state,snapshots,record,blockers,*,now=None,history=None,
             "slippage_model":slip,"commission_model":commission}
         reserved+=1
         _log(data,lane,sid,"PENDING_"+action,at,bar,action,signal_id)
-    data["capacity"]={"reserved":reserved,"max":MAX_TRADES,"admission":bool(admit)}
+    data["capacity"]={"reserved":reserved,"max":MAX_TRADES,"remaining":max(0,MAX_TRADES-reserved),
+                      "admission":bool(admit and enabled and reserved<MAX_TRADES),
+                      "checkpoint_space_ok":bool(admit)}
     data["quote_status"]="FRESH_OBSERVED" if q else "STALE_OR_MISSING"
     data["config"]={"disabled":sorted(disabled),"tick_model":tick,"slippage_model":slip,"commission_model":commission,"enabled":bool(enabled)}
     return data
@@ -289,7 +329,7 @@ def advance_unavailable_lab(state,record,scan_status,*,now=None,market_tradeable
           "status":"SCAN_UNAVAILABLE","scan_status":str(scan_status)[:160],
           "heartbeat":at.isoformat(),"quote_status":"FRESH_OBSERVED" if q else "STALE_OR_MISSING"}
     for sid,prior in (old.get("lanes") or {}).items():
-        lane={**prior,"closed":list(prior.get("closed") or [])}
+        lane={**prior,"closed":list(prior.get("closed") or []),"condition":"DATA_MISSING"}
         data["lanes"][sid]=lane
         pending=lane.get("pending")
         if pending:
@@ -309,8 +349,9 @@ def advance_unavailable_lab(state,record,scan_status,*,now=None,market_tradeable
             else:_log(data,lane,sid,"OPEN_WAIT_FRESH_QUOTE",at)
         elif not pending:
             lane["reason"]="DATA_MISSING_EXTERNAL" if sid in EXTERNAL_IDS else "SCAN_UNAVAILABLE"
-    reserved=sum(len(v.get("closed") or [])+int(bool(v.get("active") or v.get("pending"))) for v in data["lanes"].values())
-    data["capacity"]={**(old.get("capacity") or {}),"reserved":reserved,"max":MAX_TRADES,"admission":False}
+    reserved=lab_capacity(data)["reserved"]
+    data["capacity"]={**(old.get("capacity") or {}),"reserved":reserved,"max":MAX_TRADES,
+                      "remaining":max(0,MAX_TRADES-reserved),"admission":False}
     return data
 
 
