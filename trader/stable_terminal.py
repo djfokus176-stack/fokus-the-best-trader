@@ -20,6 +20,8 @@ from .paper_method_labels import method_attribution
 from .cloud_ws_prices import assess_streaming_candle
 from .signal_view import signal_view
 from .live_chart_speed import quote_timing,archive_due,refresh_signal_cache
+from .lab_chart_markers import lab_markers,add_lab_markers
+from .strategy_lab_registry import BY_ID
 
 PL=ZoneInfo("Europe/Warsaw")
 SOURCE="Capital.com DEMO REST"
@@ -95,7 +97,7 @@ TF_CHOICES={"MINUTE":"M1","MINUTE_5":"M5","MINUTE_15":"M15","HOUR":"H1"}
 TF_MINUTES={"MINUTE":1,"MINUTE_5":5,"MINUTE_15":15,"HOUR":60}
 
 
-def build_live_chart(frame, payload, record, tf, *, now=None, follow=True, price_line="MID"):
+def build_live_chart(frame, payload, record, tf, *, now=None, follow=True, price_line="MID",show_auto=True,show_lab=True,lab_sid="ALL"):
     """Chart-only. All traces use one timezone; partial bars never enter history."""
     if price_line not in ("MID","BID","ASK"):raise ValueError("Invalid price line")
     frame=verified_bars(frame)
@@ -130,10 +132,18 @@ def build_live_chart(frame, payload, record, tf, *, now=None, follow=True, price
         ema=ema.mask(frame.index.to_series().diff()!=step)
         fig.add_scatter(x=list(frame.index),y=ema,connectgaps=False,
                         mode="lines",name="EMA "+str(period),line={"color":color,"width":1.2})
+    positions=[]
+    lab_points=[]
     if payload:
-        positions=chart_positions(payload,left,right)
-        annotate_paper_history(fig,positions,"US500",SOURCE,None,show_labels=True)
-        if tf=="MINUTE":
+        if show_auto:
+            positions=chart_positions(payload,left,right)
+            annotate_paper_history(fig,positions,"US500",SOURCE,None,show_labels=True)
+        if show_lab:
+            # Show only persisted events in displayed time range, even if
+            # live feed has failed. Never manufacture a position or candle.
+            lab_points=lab_markers(payload,left,right,lab_sid)
+            add_lab_markers(fig,lab_points)
+        if show_auto and tf=="MINUTE":
             marker=current_setup_marker(worker_signal_radar(payload,now=at),frame,(left,last))
             if marker:
                 fig.add_scatter(x=[marker["at"]],y=[marker["price"]],mode="markers",
@@ -175,13 +185,17 @@ def build_live_chart(frame, payload, record, tf, *, now=None, follow=True, price
     if quote is not None and lo-2*pad<=quote<=hi+2*pad:
         lo=min(lo,quote);hi=max(hi,quote)
     fig.update_layout(template="plotly_dark",height=580,xaxis_rangeslider_visible=False,
-        margin={"l":8,"r":8,"t":24,"b":8},hovermode="closest",
+        margin={"l":8,"r":32,"t":48,"b":8},hovermode="closest",
+        legend={"orientation":"h","y":1.02,"x":0,"font":{"size":10}},
         uirevision="live-follow" if follow else "manual-"+tf,
         xaxis={"title":"Czas "+("PL" if zone==PL else "UTC"),
                **({"range":[wall(left-step/2),wall(right+step)]} if follow else {"autorange":True})},
         yaxis={"side":"right",**({"range":[lo-pad,hi+pad]} if follow else {"autorange":True})})
     return fig,{"partial":bool(bar),"preview_reason":preview["reason"],
-                "quote":quote,"last":last,"missing":int(sum(max(0,int(x/step)-1) for x in frame.index.to_series().diff().dropna()))}
+                "quote":quote,"last":last,"auto_positions_visible":len(positions),
+                "lab_entries_visible":sum(p["phase"]=="OPEN" for p in lab_points),
+                "lab_exits_visible":sum(p["phase"]=="CLOSE" for p in lab_points),
+                "missing":int(sum(max(0,int(x/step)-1) for x in frame.index.to_series().diff().dropna()))}
 
 
 def _render_signal(payload,record):
@@ -227,7 +241,7 @@ def _render_signal(payload,record):
     st.caption("Wyłącznie analiza i symulacja. Brak potwierdzonej rentowności; nie jest to polecenie transakcji.")
 
 
-def _live_chart_body(url,key,tf,count,follow,price_line,refresh_seconds):
+def _live_chart_body(url,key,tf,count,follow,price_line,refresh_seconds,marker_mode="AUTO + LAB",lab_sid="ALL"):
     # Fast quote read is separate from infrequent archive + full ledger reads.
     # No broker calls or writes from the authenticated browser.
     record=_price_panel(url,key,refresh_seconds)
@@ -258,8 +272,15 @@ def _live_chart_body(url,key,tf,count,follow,price_line,refresh_seconds):
         st.info("Brak zweryfikowanych świec dla "+TF_CHOICES[tf])
         return
     try:
-        fig,info=build_live_chart(cached["frame"],cached.get("payload",{}),record,tf,follow=follow,price_line=price_line)
-        st.plotly_chart(fig,width="stretch",key="stable_live_chart_"+tf+"_"+str(count)+"_"+str(follow)+"_"+price_line)
+        fig,info=build_live_chart(cached["frame"],cached.get("payload",{}),record,tf,follow=follow,price_line=price_line,
+            show_auto=marker_mode in ("AUTO + LAB","AUTO"),show_lab=marker_mode in ("AUTO + LAB","LAB"),lab_sid=lab_sid)
+        if info["quote"] is None:
+            st.warning("WYKRES HISTORYCZNY — brak świeżego kwotowania LIVE. Nie dopisuję sztucznych świec.")
+        st.plotly_chart(fig,width="stretch",key="stable_live_chart_"+tf+"_"+str(count)+"_"+str(follow)+"_"+price_line+"_"+marker_mode+"_"+lab_sid)
+        if marker_mode!="BRAK":
+            st.caption("W widocznym zakresie: AUTO "+str(info["auto_positions_visible"])+" pozycji | LAB "+str(info["lab_entries_visible"])+" wejść / "+str(info["lab_exits_visible"])+" wyjść. Tylko zapisane zdarzenia; ceny znaczników MID, wykonanie w dymku.")
+            if not any(info[k] for k in ("auto_positions_visible","lab_entries_visible","lab_exits_visible")):
+                st.info("Brak zapisanych transakcji w widocznym zakresie. Wybierz więcej świec lub wyższy interwał.")
         age=(pd.Timestamp.now(tz="UTC")-info["last"]).total_seconds()/60
         st.caption("Ostatnia zamknięta: "+info["last"].tz_convert(PL).strftime("%d.%m %H:%M")+" PL | "+f"{age:.1f} min temu. Brakujące przedziały: {info['missing']}.")
         st.caption("Bieżąca świeca: "+("widoczna, niezamknięta; nie używana w strategiach" if info["partial"] else "niedostępna — "+info["preview_reason"])+" | cel panelu "+str(refresh_seconds)+" s; kontrola zapisu sygnału co ~3 s; archiwum 5–30 s.")
@@ -269,18 +290,18 @@ def _live_chart_body(url,key,tf,count,follow,price_line,refresh_seconds):
 
 
 @st.fragment(run_every="1s")
-def _live_chart_ultra(url,key,tf,count,follow,price_line):
-    _live_chart_body(url,key,tf,count,follow,price_line,1)
+def _live_chart_ultra(url,key,tf,count,follow,price_line,marker_mode="AUTO + LAB",lab_sid="ALL"):
+    _live_chart_body(url,key,tf,count,follow,price_line,1,marker_mode,lab_sid)
 
 
 @st.fragment(run_every="2s")
-def _live_chart_fast(url,key,tf,count,follow,price_line):
-    _live_chart_body(url,key,tf,count,follow,price_line,2)
+def _live_chart_fast(url,key,tf,count,follow,price_line,marker_mode="AUTO + LAB",lab_sid="ALL"):
+    _live_chart_body(url,key,tf,count,follow,price_line,2,marker_mode,lab_sid)
 
 
 @st.fragment(run_every="5s")
-def _live_chart_panel(url,key,tf,count,follow,price_line="MID"):
-    _live_chart_body(url,key,tf,count,follow,price_line,5)
+def _live_chart_panel(url,key,tf,count,follow,price_line="MID",marker_mode="AUTO + LAB",lab_sid="ALL"):
+    _live_chart_body(url,key,tf,count,follow,price_line,5,marker_mode,lab_sid)
 
 
 @st.fragment(run_every="30s")
@@ -398,6 +419,8 @@ def render_stable_terminal(secret):
     price_line=st.radio("Linia ceny LIVE",["MID","BID","ASK"],horizontal=True,key="stable_price_line")
     st.caption("ULTRA to częstszy odczyt z bazy, nie szybsza analiza strategii ani gwarancja nowych ticków. ECO ogranicza obciążenie.")
     panel={"FAST 2 s":_live_chart_fast,"ULTRA 1 s":_live_chart_ultra,"ECO 5 s":_live_chart_panel}[speed]
-    panel(url,key,opts[choice],count,follow,price_line)
+    marker_mode=st.radio("Transakcje na wykresie",["AUTO + LAB","AUTO","LAB","BRAK"],horizontal=True,key="stable_markers")
+    lab_sid=st.selectbox("Strategia LAB na wykresie",["ALL",*BY_ID],format_func=lambda x:"Wszystkie" if x=="ALL" else x+" — "+BY_ID[x]["name"],key="stable_lab_markers") if marker_mode in ("AUTO + LAB","LAB") else "ALL"
+    panel(url,key,opts[choice],count,follow,price_line,marker_mode,lab_sid)
     _dashboard(url,key,opts[choice],count)
     st.caption("Worker działa niezależnie od przeglądarki. Tryb STABILNY nie zmienia jego strategii, limitów ani zapisów.")
