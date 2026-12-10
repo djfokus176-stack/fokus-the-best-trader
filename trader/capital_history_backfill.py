@@ -60,11 +60,17 @@ def backfill_before_archive(
             "to": upper_open.strftime("%Y-%m-%dT%H:%M:%S"),
         }
         try:
-            response = client.session.get(
-                f"{client.base_url}/api/v1/prices/{epic}",
+            # Through the shared REST gate: backfill must never bypass a 429 cooldown.
+            gated = getattr(client, "_rest_call", None)
+            call = gated if callable(gated) else (
+                lambda method, *a, **kw: getattr(client.session, method)(*a, **kw))
+            response = call(
+                "get", f"{client.base_url}/api/v1/prices/{epic}",
                 params=params, headers=client.headers(), timeout=12,
             )
             response.raise_for_status()
+        except FeedError:
+            raise
         except requests.RequestException as ex:
             raise FeedError(http_error_message(ex,"Historyczne świece DEMO",epic)) from None
         requests_done += 1
