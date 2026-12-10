@@ -356,6 +356,7 @@ def _dashboard(url,key,tf,count):
                     st.dataframe(pd.DataFrame(journal["rows"]),hide_index=True,width="stretch")
             with st.expander("Pełne archiwum — eksport",expanded=False):
                 all_rows=auto_history_range(payload)["rows"]
+                st.caption("Zamknięte AUTO w całym zachowanym rejestrze: "+str(len(all_rows))+" | netto "+f'{sum(x["Wynik (pkt)"] for x in all_rows):+.2f} pkt')
                 if all_rows:
                     st.download_button("Pobierz całe AUTO CSV",
                         pd.DataFrame(all_rows).to_csv(index=False).encode("utf-8-sig"),
@@ -403,6 +404,47 @@ def _dashboard(url,key,tf,count):
             _report_error("Global research niedostępny",exc)
 
 
+def _voice_test():
+    from .paper_sounds import alert_audio
+    from .browser_voice_player import render_voice_player
+    kind=st.selectbox("Test nagrania",["LONG","SHORT","ZAMKNIĘCIE"],key="stable_voice_test")
+    sound_kind="PAPER_CLOSE_TP" if kind=="ZAMKNIĘCIE" else "PAPER_OPEN"
+    side="SHORT" if kind=="SHORT" else "LONG"
+    audio,mime,used=alert_audio(sound_kind,side,voice_enabled=True)
+    render_voice_player(audio,mime,kind=sound_kind,side=side)
+    st.audio(audio,format=mime,autoplay=False)
+    st.caption("TEST nagrania — nie jest transakcją. Chrome może blokować automatyczne odtwarzanie.")
+
+
+@st.fragment(run_every="8s")
+def _stable_voice_listener(cache_key,enabled,include_lab):
+    from .stable_voice import verified_voice_events,advance_voice
+    from .paper_sounds import alert_audio
+    from .browser_voice_player import render_voice_player
+    if not enabled:
+        st.session_state.pop("stable_voice_state",None)
+        st.session_state.pop("stable_voice_last",None)
+        return
+    cache=st.session_state.get(cache_key,{})
+    payload=cache.get("payload")
+    if not payload or cache.get("signal_error"):
+        st.warning("Lektor: brak potwierdzonego odczytu rejestru.")
+        return
+    events=verified_voice_events(payload)
+    state,event=advance_voice(events,st.session_state.get("stable_voice_state"),enabled=True,include_lab=include_lab)
+    st.session_state["stable_voice_state"]=state
+    if event:st.session_state["stable_voice_last"]=event
+    last=st.session_state.get("stable_voice_last")
+    st.caption("Lektor aktywny: "+("AUTO + LAB" if include_lab else "AUTO")+" • tylko nowe zapisane zdarzenia • nasłuch ~8 s")
+    if last:
+        audio,mime,used=alert_audio(last["kind"],last["side"],voice_enabled=True)
+        st.write(last["text"])
+        render_voice_player(audio,mime,kind=last["kind"],side=last["side"],
+            event_id=event["event_id"] if event else None,autostart=event is not None,
+            speech_text=last["text"])
+        st.caption("Głos systemowy PL podaje wynik; jeśli niedostępny, odtwarzany jest lokalny klip MP3. Automatyczne odtwarzanie zależy od przeglądarki.")
+
+
 def render_stable_terminal(secret):
     st.title("FOKU$ THE BEST TRADER — GLOBAL AI PRO MAX 90")
     st.caption("Lekki terminal chmurowy • PAPER • tylko odczyt. Pełny panel w menu bocznym.")
@@ -421,6 +463,12 @@ def render_stable_terminal(secret):
     panel={"FAST 2 s":_live_chart_fast,"ULTRA 1 s":_live_chart_ultra,"ECO 5 s":_live_chart_panel}[speed]
     marker_mode=st.radio("Transakcje na wykresie",["AUTO + LAB","AUTO","LAB","BRAK"],horizontal=True,key="stable_markers")
     lab_sid=st.selectbox("Strategia LAB na wykresie",["ALL",*BY_ID],format_func=lambda x:"Wszystkie" if x=="ALL" else x+" — "+BY_ID[x]["name"],key="stable_lab_markers") if marker_mode in ("AUTO + LAB","LAB") else "ALL"
+    st.subheader("🔊 Lektor PAPER")
+    voice=st.checkbox("Włącz lektora LONG / SHORT / zamknięcie",value=False,key="stable_voice_enabled")
+    include_lab=st.checkbox("Czytaj także transakcje LAB",value=False,key="stable_voice_include_lab",disabled=not voice)
+    with st.expander("TEST LEKTORA — odtwórz głos",expanded=False):
+        _voice_test()
     panel(url,key,opts[choice],count,follow,price_line,marker_mode,lab_sid)
+    _stable_voice_listener("stable_chart_cache_"+opts[choice]+"_"+str(count),voice,include_lab)
     _dashboard(url,key,opts[choice],count)
     st.caption("Worker działa niezależnie od przeglądarki. Tryb STABILNY nie zmienia jego strategii, limitów ani zapisów.")
