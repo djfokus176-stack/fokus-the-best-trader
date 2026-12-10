@@ -21,7 +21,7 @@ from .paper_sounds import SOUND_EVENTS
 
 def voice_player_html(data: bytes, mime: str, *, kind: str,
                       side: str | None = None, event_id: str | None = None,
-                      autostart: bool = False) -> str:
+                      autostart: bool = False, speech_text: str | None = None) -> str:
     if kind not in SOUND_EVENTS:
         raise ValueError("Nieznane zdarzenie PAPER")
     if side not in (None, "LONG", "SHORT"):
@@ -53,6 +53,7 @@ def voice_player_html(data: bytes, mime: str, *, kind: str,
     src = json.dumps(uri)
     uid = json.dumps(event_id or "")
     auto = "true" if autostart else "false"
+    spoken=json.dumps(speech_text[:350] if isinstance(speech_text,str) else "",ensure_ascii=True).replace("<","\\u003c").replace(">","\\u003e").replace("&","\\u0026")
     return f"""<!doctype html><html lang="pl"><head><meta charset="utf-8">
 <style>
 html,body {{margin:0;background:#101c30;color:#eaf4ff;
@@ -76,7 +77,8 @@ small {{display:block;color:#9bb8dc;font-size:11px;width:100%}}
   const info=document.getElementById("fokus-voice-status");
   const button=document.getElementById("fokus-voice-play");
   sound.src={src};
-  async function play(){{
+  const spoken={spoken};
+  async function playClip(){{
     try {{
       sound.pause();
       sound.currentTime=0;
@@ -86,6 +88,21 @@ small {{display:block;color:#9bb8dc;font-size:11px;width:100%}}
     }} catch (_) {{
       info.textContent="Chrome zablokował automat. Kliknij ▶, by odsłuchać.";
     }}
+  }}
+  function play(){{
+    if(spoken && window.speechSynthesis && window.SpeechSynthesisUtterance){{
+      const pl=speechSynthesis.getVoices().find(v=>v.lang.toLowerCase().startsWith("pl"));
+      if(pl){{
+        const u=new SpeechSynthesisUtterance(spoken);
+        u.voice=pl;u.lang="pl-PL";
+        u.onstart=()=>info.textContent="Lektor PL — rozpoczęto";
+        u.onend=()=>info.textContent="Lektor PL — zakończono";
+        u.onerror=()=>playClip();
+        speechSynthesis.speak(u);
+        return;
+      }}
+    }}
+    return playClip();
   }}
   button.addEventListener("click",play);
   sound.addEventListener("error",function(){{
@@ -115,9 +132,9 @@ small {{display:block;color:#9bb8dc;font-size:11px;width:100%}}
 def render_voice_player(data: bytes, mime: str, *, kind: str,
                         side: str | None = None,
                         event_id: str | None = None,
-                        autostart: bool = False) -> None:
+                        autostart: bool = False, speech_text: str | None = None) -> None:
     import streamlit as st
     markup = voice_player_html(
         data, mime, kind=kind, side=side,
-        event_id=event_id, autostart=autostart)
+        event_id=event_id, autostart=autostart,speech_text=speech_text)
     st.iframe(markup, height=102)
