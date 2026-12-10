@@ -37,6 +37,20 @@ def _validate_url(url):
         re.fullmatch(r"[a-z0-9-]+\.supabase\.co",u.hostname) or u.port or u.username):
         raise RemoteError("Zła domena Supabase. Wymagany HTTPS <project>.supabase.co")
 
+def _numpy_json_scalar(value):
+    """Convert only genuine NumPy numeric/boolean scalars, never arbitrary objects.
+    JSON allow_nan=False remains authoritative for non-finite numbers.
+    """
+    import numpy as np
+    if isinstance(value,np.bool_):
+        return bool(value)
+    if isinstance(value,np.integer):
+        return int(value)
+    if isinstance(value,np.floating) and value.dtype.itemsize<=8:
+        return float(value)
+    raise TypeError("Unsupported checkpoint value type")
+
+
 class RemoteCheckpoint:
     def __init__(self,url,key,session=None,timeout=12):
         _validate_url(url)
@@ -106,7 +120,13 @@ class RemoteCheckpoint:
         return version,payload
 
     def save(self,expected_version,payload):
-        raw=json.dumps(payload,ensure_ascii=False,separators=(",",":"),allow_nan=False)
+        try:
+            raw=json.dumps(payload,ensure_ascii=False,separators=(",",":"),allow_nan=False,
+                           default=_numpy_json_scalar)
+        except (ValueError,TypeError,OverflowError,RecursionError):
+            # Reject unsupported or non-finite state without leaking values,
+            # without a PATCH and without terminating the host via TypeError.
+            raise RemoteError("Checkpoint JSON invalid; no state written") from None
         if len(raw.encode("utf-8"))>MAX_BYTES:
             raise RemoteError("Checkpoint przekracza limit 2.5 MB; nie nadpisuję bazy")
         if payload.get("schema")!=SCHEMA:
@@ -115,7 +135,7 @@ class RemoteCheckpoint:
             rsp=self._call("PATCH","fokus_paper_checkpoint",
                 params={"id":"eq.main","version":f"eq.{int(expected_version)}",
                         "select":"version"},
-                json={"version":int(expected_version)+1,"payload":payload,
+                json={"version":int(expected_version)+1,"payload":json.loads(raw),
                       "updated_at":datetime.now(timezone.utc).isoformat()},
                 prefer="return=representation")
             data=rsp.json()

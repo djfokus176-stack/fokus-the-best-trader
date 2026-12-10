@@ -160,3 +160,31 @@ def test_worker_logs_sanitized_supabase_error_but_not_untrusted_errors(monkeypat
     output=fail_with(ValueError("possible-credential-leak"))
     assert "WORKER ERROR: ValueError" in output
     assert "possible-credential-leak" not in output
+
+def test_numpy_checkpoint_numbers_are_real_json_scalars_and_cas_is_preserved():
+    import numpy as np
+    import json
+    remote,mock=make()
+    state={"schema":1,"tables":{},"stats":{"n":np.int64(37),
+        "flag":np.bool_(True),"net":np.float32(1.25),"items":[np.uint64(8)]}}
+    assert remote.save(0,state)==1
+    assert type(mock.payload["stats"]["n"]) is int
+    assert type(mock.payload["stats"]["flag"]) is bool
+    assert type(mock.payload["stats"]["net"]) is float
+    assert mock.payload["stats"]["items"]==[8]
+    assert json.loads(json.dumps(mock.payload,allow_nan=False))==mock.payload
+    assert isinstance(state["stats"]["n"],np.integer)
+    with pytest.raises(RemoteConflict):
+        remote.save(0,state)
+
+@pytest.mark.parametrize("kind",["nan","inf","array","object"])
+def test_invalid_checkpoint_never_patches_or_erases_saved_history(kind):
+    import numpy as np
+    remote,mock=make()
+    remote.save(0,{"schema":1,"tables":{"saved":[{"id":"keep"}]}})
+    bad={"nan":np.float32("nan"),"inf":np.float64("inf"),"array":np.array([1]),"object":object()}[kind]
+    before=len(mock.calls)
+    with pytest.raises(RemoteError,match="Checkpoint JSON invalid"):
+        remote.save(1,{"schema":1,"tables":{},"bad":bad})
+    assert len(mock.calls)==before and mock.version==1
+    assert mock.payload["tables"]["saved"]==[{"id":"keep"}]

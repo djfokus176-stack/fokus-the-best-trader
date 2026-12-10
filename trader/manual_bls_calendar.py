@@ -85,10 +85,15 @@ def load_verified_manual_bls(*, now=None, path=None):
     months = {x["data_utc"].month for x in events}
     if months != {11,12}:
         raise ValueError("BLS_MANUAL_MISSING_MONTH")
-    upcoming_major = [x for x in events
-        if x["data_utc"] > current and any(term in x["wydarzenie"].lower()
-                                           for term in HIGH_IMPACT)]
-    if len(upcoming_major) < 2:
+    # Coverage is checked against the verified snapshot, not against a
+    # moving count that drops at the exact instant of a scheduled release.
+    # A release passing does not invalidate a still-valid verified calendar.
+    # Require two distinct major dates after verification and a major date
+    # after hard expiry (coverage beyond the entire permitted window).
+    major_times = {x["data_utc"] for x in events
+        if any(term in x["wydarzenie"].lower() for term in HIGH_IMPACT)}
+    if (len({t for t in major_times if t > verified}) < 2
+            or not any(t >= expires for t in major_times)):
         raise ValueError("BLS_MANUAL_NO_UPCOMING_MAJOR_RELEASES")
     events.sort(key=lambda x:x["data_utc"])
     return VerifiedManualBlsSchedule(events, verified, expires)

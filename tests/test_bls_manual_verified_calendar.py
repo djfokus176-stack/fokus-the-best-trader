@@ -16,7 +16,7 @@ EXPIRES = datetime.fromisoformat(_snapshot["valid_until_utc"])
 def test_official_manual_has_real_utc_schedule_and_blackout():
     cal=load_verified_manual_bls(now=VERIFIED+timedelta(hours=1))
     assert cal.source=="BLS_VERIFIED_MANUAL_NOT_LIVE"
-    assert len(cal)==23 and cal.expires_utc==EXPIRES.isoformat()
+    assert len(cal)==24 and cal.expires_utc==EXPIRES.isoformat()
     by_title={x["wydarzenie"]:x["data_utc"] for x in cal}
     assert by_title["Consumer Price Index for October 2026"]==datetime(
         2026,11,10,13,30,tzinfo=timezone.utc)
@@ -70,3 +70,22 @@ def test_worker_health_recognizes_manual_not_live_and_48h_warning_in_app():
     assert "timedelta(hours=48)" in app
     worker=(Path(__file__).resolve().parents[1]/"trader"/"worker.py").read_text(encoding="utf-8")
     assert "BLS_VERIFIED_MANUAL_NOT_LIVE" in worker
+
+def test_passing_cpi_does_not_invalidate_verified_calendar_or_blackout():
+    release=datetime(2026,12,10,13,30,tzinfo=timezone.utc)
+    for delta in (-5,0,3,19,21):
+        at=release+timedelta(minutes=delta)
+        cal=load_verified_manual_bls(now=at)
+        assert cal.expires_utc==EXPIRES.isoformat()
+        assert macro_blackout(cal,now=at)[0] == (delta<=20)
+    assert load_verified_manual_bls(now=EXPIRES-timedelta(seconds=1))
+    with pytest.raises(ValueError,match="VERIFICATION_EXPIRED"):
+        load_verified_manual_bls(now=EXPIRES)
+
+def test_missing_future_coverage_cannot_open_gate(tmp_path):
+    doc=json.loads(DEFAULT_CALENDAR_FILE.read_text(encoding="utf-8"))
+    doc["events"]=[x for x in doc["events"] if "Producer Price Index for November" not in x["wydarzenie"]]
+    path=tmp_path/"incomplete.json"
+    path.write_text(json.dumps(doc),encoding="utf-8")
+    with pytest.raises(ValueError,match="NO_UPCOMING_MAJOR_RELEASES"):
+        load_verified_manual_bls(now=VERIFIED,path=path)
