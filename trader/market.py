@@ -367,6 +367,30 @@ class RestCooldown:
             self.until=max(self.until,now+cooldown)
 
 
+_SHARED_REST_GATES: dict = {}
+_SHARED_REST_GATES_LOCK = RLock()
+
+
+def shared_rest_gate(environment, api_key, identifier):
+    """ONE RestCooldown per process per Capital account and environment.
+
+    Streamlit creates a CapitalReadOnly per browser session and the chart
+    fragment polls every 5 s. Private gates let N sessions each burn their
+    own quota and each keep retrying during a 429 storm. Keying by a hash of
+    the credentials (never stored in clear) makes all instances in one
+    process obey the same cooldown. Separate worker processes still need an
+    external coordinator; this only covers in-process sharing.
+    """
+    import hashlib
+    key = (str(environment).upper().strip(),
+           hashlib.sha256(f"{identifier}\0{api_key}".encode("utf-8")).hexdigest())
+    with _SHARED_REST_GATES_LOCK:
+        gate = _SHARED_REST_GATES.get(key)
+        if gate is None:
+            gate = _SHARED_REST_GATES[key] = RestCooldown()
+        return gate
+
+
 class CapitalReadOnly:
     def __init__(self, api_key: str, identifier: str, password: str, environment: str = 'DEMO'):
         if not (api_key and identifier and password):
@@ -380,7 +404,7 @@ class CapitalReadOnly:
         self.cst = self.token = None
         self.session_started = 0
         self._auth_lock = RLock()
-        self._rest_gate = RestCooldown()
+        self._rest_gate = shared_rest_gate(self.environment, self.api_key, self.identifier)
 
     def _rest_call(self,method,*args,**kwargs):
         gate=getattr(self,"_rest_gate",None)

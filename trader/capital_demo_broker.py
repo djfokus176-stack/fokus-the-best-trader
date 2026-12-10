@@ -16,6 +16,8 @@ import os
 import re
 import requests
 
+from .market import FeedError
+
 DEMO_BASE="https://demo-api-capital.backend-capital.com"
 ENABLED_VALUE="DEMO_ONLY_CONFIRMED"
 MAX_ORDERS_PER_UTC_DAY=3
@@ -63,6 +65,18 @@ def _broker(client):
     return client
 
 
+def _gated(client,method,*args,**kwargs):
+    """Every broker REST call passes the process-wide Capital cooldown gate.
+
+    Falls back to the raw session only for lightweight test doubles without
+    the real client's gate; production CapitalReadOnly always has _rest_call.
+    """
+    gated=getattr(client,"_rest_call",None)
+    if callable(gated):
+        return gated(method,*args,**kwargs)
+    return getattr(client.session,method)(*args,**kwargs)
+
+
 def _json(response,stage):
     try:
         response.raise_for_status()
@@ -77,8 +91,10 @@ def _json(response,stage):
 def _read(client,path):
     _broker(client)
     try:
-        rsp=client.session.get(DEMO_BASE+"/api/v1/"+path,
+        rsp=_gated(client,"get",DEMO_BASE+"/api/v1/"+path,
             headers=client.headers(),timeout=8)
+    except FeedError:
+        raise DemoExecutionError("READ_LOCAL_COOLDOWN_NO_REQUEST") from None
     except requests.RequestException:
         raise DemoExecutionError("READ_CONNECTION_ERROR") from None
     return _json(rsp,"READ")
@@ -191,10 +207,14 @@ def _preflight(client,cfg,order):
 def _submit(client,request_payload):
     _broker(client)
     try:
-        rsp=client.session.post(DEMO_BASE+"/api/v1/positions",
+        rsp=_gated(client,"post",DEMO_BASE+"/api/v1/positions",
              json=request_payload,
              headers={**client.headers(),"Content-Type":"application/json"},
              timeout=10)
+    except FeedError:
+        # The local cooldown check runs BEFORE any socket is opened, so this
+        # is a proven non-submission, not an uncertain one.
+        raise DemoExecutionError("SUBMIT_LOCAL_COOLDOWN_NO_ORDER") from None
     except requests.RequestException:
         # Network timeout does NOT prove the order failed! Caller already
         # persisted ATTEMPTED; retries are intentionally forbidden.
